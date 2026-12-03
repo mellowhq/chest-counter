@@ -30,6 +30,7 @@ DEFAULTS = {
     "locked": True,   # 小窓を固定して、クリックを下の画面に通す
     "corner": None,   # 四隅に寄せたとき "tl" "tr" "bl" "br"。掴んで動かすと None
     "style": "plate",
+    "goal": 0,        # 目標の数（0 は未設定）
     "theme": "light",
     "lang": None,  # None ならWindowsの表示言語に合わせる
     "today": {"date": "", "opened": 0, "broken": 0},
@@ -56,6 +57,15 @@ class Store:
             self.data[who + "_total"] += self.data.pop(who + "_pending", 0)
         today = self.data["today"]
         today["opened"] += today.pop("pending", 0)
+
+    def goal_progress(self):
+        """(目標, 達成率%, 小窓に出す説明, 達成率の表示)。目標がなければ達成率は0"""
+        goal, count = self.data["goal"], self.shown()
+        if goal <= 0:
+            return 0, 0, i18n.t("目標が未設定"), ""
+        percent = count * 100 // goal  # 切り捨て。届く前に100%と出さない
+        note = i18n.t("目標達成") if count >= goal else i18n.t("あと {n}", n=goal - count)
+        return goal, min(100, percent), note, f"{percent}%"
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,13 +239,20 @@ body{margin:0;background:transparent;color:#fff;font-family:jp,"Yu Gothic UI",Me
 .text #n{font-size:68px}.text #label{font-size:22px}
 #box.split{flex-direction:column;align-items:flex-start;gap:2px;background:#171717}
 .split #label{display:none}.split #n{color:#ffd75e;order:-1}.split #sub{display:block}
+#of,#meter,#foot{display:none}
+#box.goal{flex-direction:column;align-items:stretch;gap:6px;background:#171717;min-width:220px;padding:6px 18px 10px}
+#head{display:contents}.goal #head{display:flex;align-items:baseline;gap:10px}
+.goal #n{font-size:40px}.goal #of{display:inline;font:22px num,Impact,sans-serif;color:#cfcfcf}
+.goal #meter{display:block;height:10px;background:#3a3a3a}#fill{height:100%;width:0;background:#e8b23a}#pct{color:#ffd75e}
+.goal #foot{display:flex;align-items:baseline;justify-content:space-between;gap:16px;font-size:12px}
 </style>
-<div id="box" class="plate"><span id="label" class="o"></span><span id="n" class="o">-</span><span id="sub" class="o"></span></div>
+<div id="box" class="plate"><div id="head"><span id="label" class="o"></span><span id="n" class="o">-</span><span id="of" class="o"></span></div><span id="sub" class="o"></span><div id="meter"><div id="fill"></div></div><div id="foot"><span id="note" class="o"></span><span id="pct" class="o"></span></div></div>
 <script>
 const $=id=>document.getElementById(id)
 async function update(){
   try{const d=await(await fetch('/count',{cache:'no-store'})).json()
-    $('box').className=d.style;$('n').textContent=d.count;$('label').textContent=d.label;$('sub').textContent=d.sub}
+    $('box').className=d.style;$('n').textContent=d.count;$('label').textContent=d.label;$('sub').textContent=d.sub
+    $('of').textContent=d.goal?'/ '+d.goal:'';$('fill').style.width=d.filled+'%';$('note').textContent=d.note;$('pct').textContent=d.percent}
   catch(e){}
   setTimeout(update,300)
 }
@@ -251,8 +268,10 @@ def start_server(store, port):
                 body, kind = fonts[self.path].read_bytes(), "font/ttf"
             elif self.path == "/count":
                 mine, team = store.value("self"), store.value("team")
+                goal, filled, note, percent = store.goal_progress()
                 body, kind = json.dumps({"count": store.shown(), "self": mine, "team": team, "style": store.data["style"],
-                                         "label": i18n.t("宝箱"), "sub": i18n.t("自分 {a} ／ 味方 {b}", a=mine, b=team)}), "application/json"
+                                         "label": i18n.t("宝箱"), "sub": i18n.t("自分 {a} ／ 味方 {b}", a=mine, b=team),
+                                         "goal": goal, "filled": filled, "note": note, "percent": percent}), "application/json"
             elif self.path == "/":
                 body, kind = PAGE, "text/html; charset=utf-8"
             else:

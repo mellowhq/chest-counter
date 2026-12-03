@@ -252,10 +252,34 @@ class Overlay(QWidget):
         style = self.store.data["style"]
         number = str(self.store.shown())
         num = font("num", round((68 if style == "text" else 46) * s))
-        label = font("jp", round({"plate": 17, "text": 22, "split": 12}[style] * s))
+        label = font("jp", round({"plate": 17, "text": 22, "split": 12, "goal": 15}[style] * s))
         nm, lm = QFontMetricsF(num), QFontMetricsF(label)
         pad, gap = 20 * s, 14 * s
-        if style == "split":
+        self.bar = None
+        if style == "goal":
+            goal, filled, note, percent = self.store.goal_progress()
+            big, word_font, small = font("num", round(40 * s)), font("jp", round(15 * s)), font("jp", round(12 * s))
+            of_font = font("num", round(22 * s))
+            bm, wm, sm = QFontMetricsF(big), QFontMetricsF(word_font), QFontMetricsF(small)
+            word, of = t("宝箱"), f"/ {goal}" if goal else ""
+            head = wm.horizontalAdvance(word) + gap + bm.horizontalAdvance(number)
+            if of:
+                head += gap * 0.6 + QFontMetricsF(of_font).horizontalAdvance(of)
+            foot = sm.horizontalAdvance(note) + gap + sm.horizontalAdvance(percent)
+            inner = max(head, foot, 220 * s)
+            width = inner + pad * 2
+            base = 3 * s + bm.ascent()
+            bar_top = bm.height() + 6 * s
+            foot_base = bar_top + 16 * s + sm.ascent()
+            height = bar_top + 20 * s + sm.height()
+            x = pad + wm.horizontalAdvance(word) + gap
+            self.items = [(word, word_font, "#ffffff", pad, base), (number, big, "#ffffff", x, base),
+                          (note, small, "#ffffff", pad, foot_base),
+                          (percent, small, "#ffd75e", pad + inner - sm.horizontalAdvance(percent), foot_base)]
+            if of:
+                self.items.append((of, of_font, "#cfcfcf", x + bm.horizontalAdvance(number) + gap * 0.6, base))
+            self.bar = (QRectF(pad, bar_top, inner, 10 * s), filled / 100)
+        elif style == "split":
             sub = t("自分 {a} ／ 味方 {b}", a=self.store.value("self"), b=self.store.value("team"))
             width = max(nm.horizontalAdvance(number), lm.horizontalAdvance(sub)) + pad * 2
             height = nm.height() + lm.height() + 16 * s
@@ -283,6 +307,10 @@ class Overlay(QWidget):
             p.fillRect(self.rect(), QColor("#171717"))
             if style == "plate":
                 p.fillRect(QRectF(0, 0, 5 * s, self.height()), QColor(ACCENT))
+        if self.bar:
+            track, filled = self.bar
+            p.fillRect(track, QColor("#3a3a3a"))
+            p.fillRect(QRectF(track.x(), track.y(), track.width() * filled, track.height()), QColor(ACCENT))
         for text, f, color, x, y in self.items:
             path = QPainterPath()
             path.addText(0, 0, f, text)
@@ -453,13 +481,16 @@ class Main(QWidget):
         section("オーバーレイ")
         group = QButtonGroup(self.content)
         segments = []
-        for style, text in (("plate", "プレート"), ("text", "文字だけ"), ("split", "内訳")):
-            b = button(text, lambda s=style: self.setting("style", s), "seg")
+        for style, text in (("plate", "プレート"), ("text", "文字だけ"), ("split", "内訳"), ("goal", "目標バー")):
+            b = button(text, lambda s=style: self.set_style(s), "seg")
             b.setCheckable(True)
             b.setChecked(self.store.data["style"] == style)
             group.addButton(b)
             segments.append(b)
         row(*segments, None)
+        self.goal_label = QLabel()
+        row(self.goal_label, None, button("目標を入力", self.edit_goal))
+        self.show_goal()
         slider = QSlider(Qt.Orientation.Horizontal, minimum=18, maximum=72, value=self.store.data["size"])
         slider.valueChanged.connect(lambda v: self.setting("size", v))
         row(QLabel(t("大きさ")), slider)
@@ -626,6 +657,28 @@ class Main(QWidget):
         self.store.data[key] = value
         self.store.save()
         self.refresh()
+
+    def set_style(self, style):
+        self.setting("style", style)
+        if style == "goal" and not self.store.data["goal"]:
+            self.edit_goal()
+
+    def show_goal(self):
+        goal = self.store.data["goal"]
+        self.goal_label.setText(t("目標の数：{n}", n=goal) if goal else t("目標の数：未設定"))
+
+    def edit_goal(self):
+        box = QInputDialog(self)
+        box.setInputMode(QInputDialog.InputMode.IntInput)
+        box.setWindowTitle(t("目標を入力"))
+        box.setLabelText(t("目標の数（0で未設定）"))
+        box.setIntRange(0, 9999999)
+        box.setIntValue(self.store.data["goal"] or (self.store.shown() // 100 + 1) * 100)
+        box.setOkButtonText(t("決定"))
+        box.setCancelButtonText(t("キャンセル"))
+        if box.exec():
+            self.setting("goal", box.intValue())
+            self.show_goal()
 
     def edit(self, who):
         box = QInputDialog(self)
