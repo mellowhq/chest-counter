@@ -12,6 +12,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import i18n
+
 IS_WINDOWS = sys.platform == "win32"
 PORT = 8765
 DATA_DIR = Path(os.environ.get("APPDATA", Path.home())) / "MyChestCounter"
@@ -33,7 +35,7 @@ DEFAULTS = {
     "include_team": True,
     "include_broken": True,
     "self_broken": 0, "team_broken": 0,  # リプレイで数えた「壊した分」
-    "files": None,    # 確認済みのリプレイ {ファイル名: "done" か "old"}
+    "files": None,    # リプレイの状態 {ファイル名: "done"=集計済み "old"=過去分 "queued"=取り込み待ち "skip"=読めない形式}
     "sessions": [],   # 加算済みの試合（二重に数えないため）
     "keys": {  # vk = Windowsのキー番号, mod = Alt:1 Ctrl:2 Shift:4
         "self_plus": {"vk": 0x77, "mod": 0, "name": "F8"},
@@ -43,6 +45,8 @@ DEFAULTS = {
     },
     "x": 40, "y": 40, "size": 32,
     "style": "plate",
+    "theme": "light",
+    "lang": None,  # None ならWindowsの表示言語に合わせる
     "today": {"date": "", "opened": 0, "broken": 0, "pending": 0},
 }
 
@@ -156,11 +160,26 @@ def helper_command():
     return ["dotnet", str(dll)] if dll.exists() else None
 
 
+class UnsupportedReplay(RuntimeError):
+    """読み取り部品が対応していない圧縮方式。何度試しても読めない"""
+
+
+def log_failure(name, error):
+    """失敗の記録を追記する。大きくなりすぎたら古い方を捨てる"""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    log = DATA_DIR / "error.log"
+    old = log.read_text(encoding="utf-8", errors="replace")[-100_000:] if log.exists() else ""
+    now = datetime.datetime.now().isoformat(sep=" ", timespec="seconds")
+    log.write_text(f"{old}\n[{now}] {name}\n{str(error)[:2000]}\n", encoding="utf-8")
+
+
 def read_replay(path):
     done = subprocess.run(helper_command() + [str(path)], capture_output=True, timeout=300,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if done.returncode != 0:
-        raise RuntimeError(done.stderr.decode("utf-8", "replace")[-2000:])
+        message = done.stderr.decode("utf-8", "replace")
+        unsupported = "DecoderException" in message and "not supported" in message
+        raise (UnsupportedReplay if unsupported else RuntimeError)(message[:2000])
     return json.loads(done.stdout.decode("utf-8-sig"))
 
 
@@ -184,11 +203,11 @@ class Watcher:
         if self.store.data["files"] is None:
             self.store.data["files"] = {}
         if not helper_command():
-            self.events.put(("status", "読み取り部品がない（build.bat を実行してね）"))
+            self.events.put(("status", "読み取り部品がない（インストールし直してね）"))
             return
         for path in sorted(self.folder.glob("*.replay")):
             known = self.store.data["files"].get(path.name)
-            if known in ("done", "old") or path.name in self.busy or not replay_finished(path):
+            if known in ("done", "old", "skip") or path.name in self.busy or not replay_finished(path):
                 continue
             stamp = path.stat().st_mtime
             if self.failed.get(path.name) == stamp:
@@ -196,11 +215,15 @@ class Watcher:
             self.events.put(("status", "リプレイを読み取り中…"))
             try:
                 result = read_replay(path)
+            except UnsupportedReplay as error:
+                log_failure(path.name, error)
+                self.busy.add(path.name)
+                self.events.put(("unsupported", path.name))
+                continue
             except Exception as error:
                 self.failed[path.name] = stamp
-                DATA_DIR.mkdir(parents=True, exist_ok=True)
-                (DATA_DIR / "error.log").write_text(f"{path.name}\n{error}", encoding="utf-8")
-                self.events.put(("status", "読み取りに失敗した（error.log を確認）"))
+                log_failure(path.name, error)
+                self.events.put(("failed", path.name))
                 continue
             self.busy.add(path.name)
             self.events.put(("match", path.name, result, known != "queued"))
@@ -211,7 +234,7 @@ class Watcher:
                 try:
                     self.scan()
                 except OSError as error:
-                    self.events.put(("status", f"フォルダを読めない：{error}"))
+                    self.events.put(("status", "フォルダを読めない：{error}", {"error": error}))
                 self.wake.wait(5)
                 self.wake.clear()
         threading.Thread(target=loop, daemon=True).start()
@@ -231,12 +254,12 @@ body{margin:0;background:transparent;color:#fff;font-family:jp,"Yu Gothic UI",Me
 #box.split{flex-direction:column;align-items:flex-start;gap:2px;background:#171717}
 .split #label{display:none}.split #n{color:#ffd75e;order:-1}.split #sub{display:block}
 </style>
-<div id="box" class="plate"><span id="label" class="o">宝箱</span><span id="n" class="o">-</span><span id="sub" class="o"></span></div>
+<div id="box" class="plate"><span id="label" class="o"></span><span id="n" class="o">-</span><span id="sub" class="o"></span></div>
 <script>
 const $=id=>document.getElementById(id)
 async function update(){
   try{const d=await(await fetch('/count',{cache:'no-store'})).json()
-    $('box').className=d.style;$('n').textContent=d.count;$('sub').textContent='自分 '+d.self+' ／ 味方 '+d.team}
+    $('box').className=d.style;$('n').textContent=d.count;$('label').textContent=d.label;$('sub').textContent=d.sub}
   catch(e){}
   setTimeout(update,300)
 }
@@ -251,8 +274,9 @@ def start_server(store, port):
             if self.path in fonts and fonts[self.path].is_file():
                 body, kind = fonts[self.path].read_bytes(), "font/ttf"
             elif self.path == "/count":
-                body, kind = json.dumps({"count": store.shown(), "self": store.value("self"),
-                                         "team": store.value("team"), "style": store.data["style"]}), "application/json"
+                mine, team = store.value("self"), store.value("team")
+                body, kind = json.dumps({"count": store.shown(), "self": mine, "team": team, "style": store.data["style"],
+                                         "label": i18n.t("宝箱"), "sub": i18n.t("自分 {a} ／ 味方 {b}", a=mine, b=team)}), "application/json"
             elif self.path == "/":
                 body, kind = PAGE, "text/html; charset=utf-8"
             else:
@@ -305,7 +329,7 @@ class Hotkeys:
                 if user32.RegisterHotKey(None, number, key["mod"] | 0x4000, key["vk"]):
                     ids[number] = action
                 else:
-                    failed.append(f"{label}（{key['name']}）")
+                    failed.append(f"{i18n.t(label)}（{key['name']}）")
             ready.set()
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
                 if msg.message == 0x0312 and msg.wParam in ids:  # WM_HOTKEY

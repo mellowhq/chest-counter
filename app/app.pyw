@@ -1,4 +1,5 @@
 """宝箱カウンター：画面（PySide6）"""
+import os
 import queue
 import subprocess
 import sys
@@ -8,41 +9,77 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QIcon, QPainter, QPainterPath, QPen, QTransform
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetricsF, QIcon, QPainter, QPainterPath, QPalette, QPen,
+                           QTransform)
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QInputDialog, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QScrollArea, QSlider, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 import core
+import i18n
+import startup
 import updater
+from i18n import t
 from version import VERSION
 
-INK, PAPER, LINE, ACCENT = "#1d1c1a", "#f6f5f2", "#dedbd4", "#e8b23a"
+ACCENT, ON_ACCENT = "#e8b23a", "#1d1c1a"
+THEMES = {
+    "light": {"ink": "#1d1c1a", "paper": "#f6f5f2", "line": "#dedbd4", "surface": "#ffffff", "border": "#c9c5bc",
+              "hover": "#efede8", "sub": "#5f5b53", "groove": "#d3cfc6", "off": "#8f8b83", "frame": "#b9b5ac"},
+    "dark": {"ink": "#eceae5", "paper": "#1c1b19", "line": "#34322e", "surface": "#272623", "border": "#4a473f",
+             "hover": "#33312d", "sub": "#a8a399", "groove": "#46433d", "off": "#625e55", "frame": "#4a473f"},
+}
+C = dict(THEMES["light"])  # いま使っている色
 
-STYLE = f"""
-QWidget {{ color: {INK}; font-family: "Yu Gothic UI", "Meiryo"; font-size: 13px; }}
+
+def style_sheet():
+    return """
+QWidget {{ color: {ink}; font-family: "Yu Gothic UI", "Meiryo"; font-size: 13px; }}
 QScrollArea, QWidget#view, QWidget#body, QWidget#column {{ background: transparent; border: 0; }}
 QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
-QScrollBar::handle:vertical {{ background: #c9c5bc; border-radius: 2px; min-height: 30px; }}
+QScrollBar::handle:vertical {{ background: {border}; border-radius: 2px; min-height: 30px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
-QLabel#sub {{ color: #5f5b53; font-size: 12px; }}
+QLabel#sub {{ color: {sub}; font-size: 12px; }}
 QLabel#head {{ font-weight: bold; }}
-QFrame#rule {{ background: {LINE}; max-height: 1px; min-height: 1px; border: 0; }}
-QPushButton {{ background: #fff; border: 1px solid #c9c5bc; border-radius: 6px; padding: 8px 14px; }}
-QPushButton:hover {{ background: #efede8; }}
-QPushButton#plus {{ background: {ACCENT}; border: 0; font-size: 18px; font-weight: bold; }}
+QFrame#rule {{ background: {line}; max-height: 1px; min-height: 1px; border: 0; }}
+QPushButton {{ background: {surface}; border: 1px solid {border}; border-radius: 6px; padding: 8px 14px; }}
+QPushButton:hover {{ background: {hover}; }}
+QPushButton:disabled {{ color: {sub}; background: transparent; }}
+QPushButton#plus {{ background: {accent}; color: {on_accent}; border: 0; font-size: 18px; font-weight: bold; }}
 QPushButton#plus:hover {{ background: #f2c154; }}
 QPushButton#minus {{ font-size: 18px; }}
-QPushButton#tab {{ background: transparent; border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 8px 4px; color: #5f5b53; font-size: 14px; }}
-QPushButton#tab:checked {{ color: {INK}; border-bottom-color: {ACCENT}; font-weight: bold; }}
-QPushButton#key {{ border-bottom: 3px solid #c9c5bc; }}
-QPushButton#seg:checked, QPushButton#dark {{ background: {INK}; color: #fff; border-color: {INK}; }}
-QSlider::groove:horizontal {{ height: 4px; background: #d3cfc6; border-radius: 2px; }}
-QSlider::handle:horizontal {{ width: 14px; margin: -6px 0; background: {INK}; border-radius: 7px; }}
-QLineEdit {{ background: #fff; border: 1px solid #c9c5bc; border-radius: 6px; padding: 8px; }}
-QDialog, QMessageBox, QInputDialog {{ background: {PAPER}; }}
-"""
+QPushButton#tab {{ background: transparent; border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 8px 4px; color: {sub}; font-size: 14px; }}
+QPushButton#tab:checked {{ color: {ink}; border-bottom-color: {accent}; font-weight: bold; }}
+QPushButton#key {{ border-bottom: 3px solid {border}; }}
+QPushButton#seg:checked, QPushButton#dark {{ background: {ink}; color: {paper}; border-color: {ink}; }}
+QSlider::groove:horizontal {{ height: 4px; background: {groove}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ width: 14px; margin: -6px 0; background: {ink}; border-radius: 7px; }}
+QLineEdit, QSpinBox {{ background: {surface}; border: 1px solid {border}; border-radius: 6px; padding: 8px; }}
+QDialog, QMessageBox, QInputDialog {{ background: {paper}; }}
+""".format(accent=ACCENT, on_accent=ON_ACCENT, **C)
+
+
+def apply_theme(name):
+    C.clear()
+    C.update(THEMES.get(name, THEMES["light"]))
+    app = QApplication.instance()
+    palette = QPalette()
+    roles = QPalette.ColorRole
+    for role, key in ((roles.Window, "paper"), (roles.WindowText, "ink"), (roles.Base, "surface"), (roles.Text, "ink"),
+                      (roles.Button, "surface"), (roles.ButtonText, "ink")):
+        palette.setColor(role, QColor(C[key]))
+    app.setPalette(palette)
+    app.setStyleSheet(style_sheet())
+
+
+def ask(parent, title, text):
+    box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=parent)
+    yes = box.addButton(t("はい"), QMessageBox.ButtonRole.YesRole)
+    box.addButton(t("いいえ"), QMessageBox.ButtonRole.NoRole)
+    box.exec()
+    return box.clickedButton() is yes
+
 
 FONTS = {"num": "Impact", "jp": "Yu Gothic UI"}
 
@@ -111,29 +148,31 @@ class Toggle(QPushButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         on = self.isChecked()
         focus = self.hasFocus()
-        p.setPen(QPen(QColor(INK if focus else "#c9c5bc"), 2 if focus else 1))
-        p.setBrush(QColor("#efede8" if self.underMouse() else "#ffffff"))
+        if not self.isEnabled():
+            p.setOpacity(0.45)
+        p.setPen(QPen(QColor(C["ink" if focus else "border"]), 2 if focus else 1))
+        p.setBrush(QColor(C["hover" if self.underMouse() and self.isEnabled() else "surface"]))
         p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 6, 6)
 
         f = QFont(self.font())
         f.setPixelSize(14)
         f.setBold(True)
         p.setFont(f)
-        p.setPen(QColor(INK))
+        p.setPen(QColor(C["ink"]))
         area = QRectF(self.rect()).adjusted(14, 0, -118, 0)
         p.drawText(area, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text_label)
 
         right = self.width() - 14
         track = QRectF(right - 50, (self.height() - 26) / 2, 50, 26)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(ACCENT if on else "#8f8b83"))
+        p.setBrush(QColor(ACCENT if on else C["off"]))
         p.drawRoundedRect(track, 13, 13)
-        p.setBrush(QColor(INK if on else "#ffffff"))
+        p.setBrush(QColor(ON_ACCENT if on else "#ffffff"))
         p.drawEllipse(QRectF(track.right() - 23 if on else track.left() + 3, track.top() + 3, 20, 20))
 
-        p.setPen(QColor(INK if on else "#5f5b53"))
+        p.setPen(QColor(C["ink" if on else "sub"]))
         state = QRectF(track.left() - 50, 0, 40, self.height())
-        p.drawText(state, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, "オン" if on else "オフ")
+        p.drawText(state, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, t("オン") if on else t("オフ"))
 
 
 class TitleBar(QWidget):
@@ -143,13 +182,13 @@ class TitleBar(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(16, 0, 16, 0)
         row.setSpacing(8)
-        self.lights = [Light("#ff5f57", "x", "閉じる", window.close),
-                       Light("#febc2e", "-", "最小化", window.showMinimized),
-                       Light("#28c840", "+", "最大化", window.toggle_max)]
+        self.lights = [Light("#ff5f57", "x", t("閉じる"), window.close),
+                       Light("#febc2e", "-", t("最小化"), window.showMinimized),
+                       Light("#28c840", "+", t("最大化"), window.toggle_max)]
         for light in self.lights:
             row.addWidget(light)
         row.addStretch()
-        title = QLabel("宝箱カウンター", objectName="head")
+        title = QLabel(t("宝箱カウンター"), objectName="head")
         title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         row.addWidget(title)
         row.addStretch()
@@ -196,17 +235,18 @@ class Overlay(QWidget):
         nm, lm = QFontMetricsF(num), QFontMetricsF(label)
         pad, gap = 20 * s, 14 * s
         if style == "split":
-            sub = f"自分 {self.store.value('self')} ／ 味方 {self.store.value('team')}"
+            sub = t("自分 {a} ／ 味方 {b}", a=self.store.value("self"), b=self.store.value("team"))
             width = max(nm.horizontalAdvance(number), lm.horizontalAdvance(sub)) + pad * 2
             height = nm.height() + lm.height() + 16 * s
             self.items = [(number, num, "#ffd75e", pad, 4 * s + nm.ascent()),
                           (sub, label, "#ffffff", pad, 8 * s + nm.height() + lm.ascent())]
         else:
-            width = lm.horizontalAdvance("宝箱") + gap + nm.horizontalAdvance(number) + pad * 2
+            word = t("宝箱")
+            width = lm.horizontalAdvance(word) + gap + nm.horizontalAdvance(number) + pad * 2
             height = nm.height() + 10 * s
             base = 3 * s + nm.ascent()
-            self.items = [("宝箱", label, "#ffffff", pad, height / 2 + (lm.ascent() - lm.descent()) / 2),
-                          (number, num, "#ffffff", pad + lm.horizontalAdvance("宝箱") + gap, base)]
+            self.items = [(word, label, "#ffffff", pad, height / 2 + (lm.ascent() - lm.descent()) / 2),
+                          (number, num, "#ffffff", pad + lm.horizontalAdvance(word) + gap, base)]
         self.scale = s
         self.setFixedSize(int(width + 8 * s), int(height + 6 * s))
         self.update()
@@ -249,7 +289,8 @@ class Main(QWidget):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.store = store
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setWindowTitle("宝箱カウンター")
+        self.status_message = ("試合が終わるのを待ってる", {})
+        self.update_message = None
         self.events, self.replay_events = queue.Queue(), queue.Queue()
         self.update_events = queue.Queue()
         self.updating = False
@@ -257,6 +298,9 @@ class Main(QWidget):
         self.watcher = core.Watcher(store, core.DEMOS_DIR, self.replay_events)
         self.capturing, self.key_buttons = None, {}
         self.overlay = Overlay(store)
+        self.outer = QVBoxLayout(self)
+        self.outer.setContentsMargins(1, 1, 1, 12)
+        self.content = None
         self.build()
         screen = QApplication.primaryScreen().availableGeometry()
         self.resize(520, min(660, screen.height() - 40))
@@ -271,8 +315,13 @@ class Main(QWidget):
         self.top_timer.start(2000)
 
     def build(self):
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(1, 1, 1, 12)
+        """画面の中身を作る。言語やテーマを変えたときは作り直す"""
+        self.setWindowTitle(t("宝箱カウンター"))
+        self.key_buttons = {}
+        self.content = QWidget(objectName="view")
+        self.outer.addWidget(self.content)
+        outer = QVBoxLayout(self.content)
+        outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         outer.addWidget(TitleBar(self))
         tabs = QHBoxLayout()
@@ -280,9 +329,9 @@ class Main(QWidget):
         tabs.setSpacing(20)
         self.pages = QStackedWidget()
         self.pages.setObjectName("view")
-        self.tabs = QButtonGroup(self)
+        self.tabs = QButtonGroup(self.content)
         for index, text in enumerate(("カウンター", "設定")):
-            tab = QPushButton(text, objectName="tab")
+            tab = QPushButton(t(text), objectName="tab")
             tab.setCheckable(True)
             tab.setChecked(index == 0)
             tab.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -324,7 +373,7 @@ class Main(QWidget):
             col.addLayout(line)
 
         def button(text, action, name=""):
-            b = QPushButton(text, objectName=name)
+            b = QPushButton(t(text), objectName=name)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             b.clicked.connect(lambda _=False: action())
@@ -334,12 +383,12 @@ class Main(QWidget):
             col.addSpacing(4)
             col.addWidget(QFrame(objectName="rule"))
             if title:
-                col.addWidget(QLabel(title, objectName="head"))
+                col.addWidget(QLabel(t(title), objectName="head"))
 
         top = QHBoxLayout()
         left = QVBoxLayout()
         left.setSpacing(0)
-        left.addWidget(QLabel("累計", objectName="sub"))
+        left.addWidget(QLabel(t("累計"), objectName="sub"))
         self.total = QLabel()
         self.total.setFont(font("num", 72))
         self.total.setStyleSheet(f"font-family: '{FONTS['num']}'; font-size: 72px")
@@ -356,16 +405,25 @@ class Main(QWidget):
         row(button("自分の数を直す", lambda: self.edit("self")), button("味方の数を直す", lambda: self.edit("team")), None)
 
         section("リプレイ自動集計")
-        self.status = QLabel("試合が終わるのを待ってる", objectName="sub")
+        self.status = QLabel(objectName="sub")
         self.status.setWordWrap(True)
         col.addWidget(self.status)
-        row(button("残っている過去のリプレイも数える", self.import_old), None)
+        self.import_button = button("", self.import_old)
+        row(self.import_button, None)
+        note = QLabel(t("一度数えた試合は、もう一度足されないよ。"), objectName="sub")
+        note.setWordWrap(True)
+        col.addWidget(note)
+        self.failures = QLabel(objectName="sub")
+        self.failures.setWordWrap(True)
+        col.addWidget(self.failures)
+        self.log_button = button("失敗の記録を開く", self.open_log)
+        row(self.log_button, None)
         col.addStretch()
 
         col = page()
-        col.addWidget(QLabel("数え方", objectName="head"))
+        col.addWidget(QLabel(t("数え方"), objectName="head"))
         for key, text in (("include_team", "味方の分を累計に含める"), ("include_broken", "壊した宝箱も数える（リプレイ集計分）")):
-            box = Toggle(text, self.store.data[key])
+            box = Toggle(t(text), self.store.data[key])
             box.toggled.connect(lambda on, k=key: self.setting(k, on))
             col.addWidget(box)
 
@@ -375,10 +433,10 @@ class Main(QWidget):
             key.setFixedWidth(150)
             clear = button("解除", lambda a=action: self.set_key(a, None))
             self.key_buttons[action] = key
-            row(QLabel(text), None, key, clear)
+            row(QLabel(t(text)), None, key, clear)
 
         section("オーバーレイ")
-        group = QButtonGroup(self)
+        group = QButtonGroup(self.content)
         segments = []
         for style, text in (("plate", "プレート"), ("text", "文字だけ"), ("split", "内訳")):
             b = button(text, lambda s=style: self.setting("style", s), "seg")
@@ -389,30 +447,53 @@ class Main(QWidget):
         row(*segments, None)
         slider = QSlider(Qt.Orientation.Horizontal, minimum=18, maximum=72, value=self.store.data["size"])
         slider.valueChanged.connect(lambda v: self.setting("size", v))
-        row(QLabel("大きさ"), slider)
+        row(QLabel(t("大きさ")), slider)
 
         section("OBSのブラウザソースに貼るURL")
         url = QLineEdit(f"http://127.0.0.1:{core.PORT}/", readOnly=True)
         row(url, button("コピー", lambda: QApplication.clipboard().setText(url.text()), "dark"))
+        section("表示と起動")
+        for label, key, choices, current in (
+                ("テーマ", "theme", (("light", t("ライト")), ("dark", t("ダーク"))), self.store.data["theme"]),
+                ("言語", "lang", (("ja", "日本語"), ("en", "English")), i18n.LANG)):
+            group = QButtonGroup(self.content)
+            line = [QLabel(t(label)), None]
+            for value, text in choices:
+                b = button(text, lambda k=key, v=value: self.change_look(k, v), "seg")
+                b.setCheckable(True)
+                b.setChecked(value == current)
+                group.addButton(b)
+                line.append(b)
+            row(*line)
+        self.startup_toggle = Toggle(t("PC起動時に自動で起動する"), startup.enabled())
+        self.startup_toggle.setEnabled(startup.available())
+        self.startup_toggle.toggled.connect(self.set_startup)
+        col.addWidget(self.startup_toggle)
+        if not startup.available():
+            col.addWidget(QLabel(t("インストールした版でだけ使える。"), objectName="sub"))
+
         section("アプリの更新")
-        self.update_status = QLabel(f"今のバージョン {VERSION}", objectName="sub")
+        self.update_status = QLabel(objectName="sub")
         self.update_status.setWordWrap(True)
         self.update_button = button("更新を確認", lambda: self.check_update(manual=True))
         update_row = QHBoxLayout()
         update_row.addWidget(self.update_status, 1)
         update_row.addWidget(self.update_button)
         col.addLayout(update_row)
-        col.addWidget(QLabel("非公式ツール。Epic Games とは関係ありません。", objectName="sub"))
+        self.update_button.setEnabled(not self.updating)
+        col.addWidget(QLabel(t("非公式ツール。Epic Games とは関係ありません。"), objectName="sub"))
         col.addStretch()
+        self.show_status()
+        self.show_update()
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         radius = 0 if self.isMaximized() else 12
-        p.setPen(QPen(QColor("#b9b5ac"), 1))
-        p.setBrush(QColor(PAPER))
+        p.setPen(QPen(QColor(C["frame"]), 1))
+        p.setBrush(QColor(C["paper"]))
         p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
-        p.setPen(QPen(QColor(LINE), 1))
+        p.setPen(QPen(QColor(C["line"]), 1))
         p.drawLine(1, 47, self.width() - 1, 47)
 
     def show_page(self, index):
@@ -424,16 +505,96 @@ class Main(QWidget):
         self.pages.setCurrentIndex(index)
         self.tabs.button(index).setChecked(True)
 
+    def change_look(self, key, value):
+        self.store.data[key] = value
+        self.store.save()
+        QTimer.singleShot(0, self.rebuild)  # 押したボタン自体を作り直すので、押し終わってから
+
+    def rebuild(self):
+        page = self.pages.currentIndex()
+        self.show_page(page)  # キー入力待ちなら取りやめる
+        i18n.use(self.store.data["lang"])
+        apply_theme(self.store.data["theme"])
+        old = self.content
+        self.outer.removeWidget(old)
+        old.hide()
+        old.deleteLater()
+        self.build()
+        self.show_page(page)
+        self.refresh()
+        self.update()
+
+    def set_startup(self, on):
+        try:
+            startup.set_enabled(on)
+        except OSError as error:
+            QMessageBox.warning(self, t("自動起動を変更できなかった"), str(error))
+            self.startup_toggle.blockSignals(True)
+            self.startup_toggle.setChecked(startup.enabled())
+            self.startup_toggle.blockSignals(False)
+
+    def set_status(self, key, **values):
+        self.status_message = (key, values)
+        self.show_status()
+
+    def show_status(self):
+        key, values = self.status_message
+        if key == "added":
+            self.status.setText(t("反映した：自分 開けた{a}・壊した{b}、味方 開けた{c}・壊した{d}", **values))
+        else:
+            self.status.setText(t(key, **values))
+
+    def set_update(self, key=None, **values):
+        self.update_message = (key, values) if key else None
+        self.show_update()
+
+    def show_update(self):
+        key, values = self.update_message or ("今のバージョン {v}", {"v": VERSION})
+        self.update_status.setText(t(key, **values))
+
     def toggle_max(self):
         self.showNormal() if self.isMaximized() else self.showMaximized()
 
     def refresh(self):
         self.total.setText(str(self.store.shown()))
-        self.detail.setText(f"自分 {self.store.value('self')}　味方 {self.store.value('team')}　今日（自分） {self.store.today()}")
+        self.detail.setText(t("自分 {a}　味方 {b}　今日（自分） {c}", a=self.store.value("self"), b=self.store.value("team"), c=self.store.today()))
         for action, b in self.key_buttons.items():
             key = self.store.data["keys"].get(action)
-            b.setText("キーを押して…" if action == self.capturing else (key["name"] if key else "未設定"))
+            b.setText(t("キーを押して…") if action == self.capturing else (key["name"] if key else t("未設定")))
+        self.refresh_replays()
         self.overlay.refresh()
+
+    def replay_names(self, state):
+        """その状態のリプレイのうち、フォルダにまだ残っているもの"""
+        files = self.store.data["files"] or {}
+        return [name for name, now in list(files.items()) if now == state and (core.DEMOS_DIR / name).is_file()]
+
+    def refresh_replays(self):
+        queued = [n for n in self.replay_names("queued") if n not in self.watcher.failed]
+        old = self.replay_names("old")
+        if queued:
+            self.import_button.setText(t("過去のリプレイを取り込み中（残り{n}件）", n=len(queued)))
+        elif old:
+            self.import_button.setText(t("残っている過去のリプレイも数える（{n}件）", n=len(old)))
+        else:
+            self.import_button.setText(t("数えていない過去のリプレイはない"))
+        self.import_button.setEnabled(bool(old) and not queued)
+        skipped, failed = len(self.replay_names("skip")), len(self.watcher.failed)
+        lines = []
+        if skipped:
+            lines.append(t("対応していない形式で読めないリプレイを{n}件飛ばした。", n=skipped))
+        if failed:
+            lines.append(t("{n}件は読み取りに失敗した。次に起動したとき、もう一度試すよ。", n=failed))
+        self.failures.setText("\n".join(lines))
+        self.failures.setVisible(bool(lines))
+        self.log_button.setVisible(bool(lines))
+
+    def open_log(self):
+        log = core.DATA_DIR / "error.log"
+        if log.is_file() and hasattr(os, "startfile"):
+            os.startfile(log)
+        else:
+            QMessageBox.information(self, t("失敗の記録"), t("記録の場所：\n{path}", path=log))
 
     def add(self, action):
         self.store.add(action)
@@ -445,22 +606,29 @@ class Main(QWidget):
         self.refresh()
 
     def edit(self, who):
-        number, ok = QInputDialog.getInt(self, "数を直す", "正しい数を入力", self.store.value(who), 0, 10_000_000)
-        if ok:
-            self.store.set_value(who, number)
+        box = QInputDialog(self)
+        box.setInputMode(QInputDialog.InputMode.IntInput)
+        box.setWindowTitle(t("数を直す"))
+        box.setLabelText(t("正しい数を入力"))
+        box.setIntRange(0, 10_000_000)
+        box.setIntValue(self.store.value(who))
+        box.setOkButtonText(t("決定"))
+        box.setCancelButtonText(t("キャンセル"))
+        if box.exec():
+            self.store.set_value(who, box.intValue())
             self.refresh()
 
     def import_old(self):
         files = self.store.data["files"] or {}
-        old = [name for name, state in files.items() if state == "old"]
+        old = self.replay_names("old")
         if not old:
-            QMessageBox.information(self, "過去のリプレイ", "まだ数えていない過去のリプレイはないよ。")
             return
-        question = f"{len(old)}件を数えて今の数に足す？\n手で入力した数に含まれる試合があると二重になるので注意。"
-        if QMessageBox.question(self, "過去のリプレイ", question) == QMessageBox.StandardButton.Yes:
+        question = t("{n}件を数えて今の数に足す？\n手で入力した数に含まれる試合があると二重になるので注意。", n=len(old))
+        if ask(self, t("過去のリプレイ"), question):
             for name in old:
                 files[name] = "queued"
             self.store.save()
+            self.refresh()
             self.watcher.wake.set()
 
     def capture(self, action):
@@ -504,7 +672,7 @@ class Main(QWidget):
     def apply_hotkeys(self):
         failed = self.hotkeys.start(self.store.data["keys"])
         if failed:
-            QMessageBox.warning(self, "キーを登録できなかった", "他のソフトが使用中かも：\n" + "\n".join(failed))
+            QMessageBox.warning(self, t("キーを登録できなかった"), t("他のソフトが使用中かも：\n{keys}", keys="\n".join(failed)))
 
     def check_update(self, manual):
         if self.updating:
@@ -512,7 +680,7 @@ class Main(QWidget):
         self.updating = True
         self.update_button.setEnabled(False)
         if manual:
-            self.update_status.setText("確認中…")
+            self.set_update("確認中…")
         threading.Thread(target=self.look_for_update, args=(manual,), daemon=True).start()
 
     def look_for_update(self, manual):
@@ -521,15 +689,15 @@ class Main(QWidget):
             if found:
                 self.update_events.put(("found", found))
             else:
-                self.update_events.put(("none", f"今のバージョン {VERSION}（最新だよ）" if manual else None))
+                self.update_events.put(("none", "今のバージョン {v}（最新だよ）" if manual else None))
         except Exception:
             # ネットにつながらない時などは、起動時なら黙ってそのまま使えるようにする
             self.update_events.put(("none", "確認できなかった。ネットの接続を見てから、もう一度押してね。" if manual else None))
 
-    def update_done(self, text=None):
+    def update_done(self, key=None, **values):
         self.updating = False
         self.update_button.setEnabled(True)
-        self.update_status.setText(text or f"今のバージョン {VERSION}")
+        self.set_update(key, **values)
 
     def get_update(self, found):
         try:
@@ -540,19 +708,19 @@ class Main(QWidget):
     def handle_update(self):
         kind, value = self.update_events.get()
         if kind == "found":
-            if QMessageBox.question(self, "更新", f"新しい版 {value[0]} があるよ。今すぐ更新する？") == QMessageBox.StandardButton.Yes:
-                self.update_status.setText("更新ファイルをダウンロード中…")
+            if ask(self, t("更新"), t("新しい版 {new} があるよ。今すぐ更新する？", new=value[0])):
+                self.set_update("更新ファイルをダウンロード中…")
                 threading.Thread(target=self.get_update, args=(value,), daemon=True).start()
             else:
-                self.update_done(f"新しい版 {value[0]} があるよ（今のバージョン {VERSION}）")
+                self.update_done("新しい版 {new} があるよ（今のバージョン {v}）", new=value[0], v=VERSION)
         elif kind == "ready":
             subprocess.Popen([str(value), "/SILENT"])
             self.close()
         elif kind == "none":
-            self.update_done(value)
+            self.update_done(value, **({"v": VERSION} if value else {}))
         else:
             self.update_done()
-            QMessageBox.warning(self, "更新できなかった", value)
+            QMessageBox.warning(self, t("更新できなかった"), value)
 
     def poll(self):
         if not self.update_events.empty():
@@ -562,14 +730,26 @@ class Main(QWidget):
         while not self.replay_events.empty():
             event = self.replay_events.get()
             if event[0] == "status":
-                self.status.setText(event[1])
+                self.set_status(event[1], **(event[2] if len(event) > 2 else {}))
+                self.refresh_replays()
+                continue
+            if event[0] == "unsupported":
+                self.store.data["files"][event[1]] = "skip"
+                self.store.save()
+                self.watcher.busy.discard(event[1])
+                self.set_status("対応していない形式のリプレイを1件飛ばした")
+                self.refresh()
+                continue
+            if event[0] == "failed":
+                self.set_status("読み取りに失敗した（下の記録を確認）")
+                self.refresh()
                 continue
             _, name, result, replace_pending = event
             if self.store.apply_match(name, result, replace_pending):
-                self.status.setText(f"反映した：自分 開けた{result['selfOpened']}・壊した{result['selfBroken']}、"
-                                    f"味方 開けた{result['teamOpened']}・壊した{result['teamBroken']}")
+                self.set_status("added", a=result["selfOpened"], b=result["selfBroken"],
+                                c=result["teamOpened"], d=result["teamBroken"])
             else:
-                self.status.setText("対象外のモードか、加算済みの試合だった")
+                self.set_status("対象外のモードか、加算済みの試合だった")
             self.watcher.busy.discard(name)
             self.refresh()
 
@@ -589,15 +769,16 @@ def core_key_name(key):
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    app.setStyleSheet(STYLE)
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(QIcon(str(core.APP_DIR / "icon.ico")))
     load_fonts()
     store = core.Store(core.DATA_FILE)
+    i18n.use(store.data["lang"])
+    apply_theme(store.data["theme"])
     try:
         core.start_server(store, core.PORT)
     except OSError:
-        QMessageBox.critical(None, "起動できない", "もう起動してるか、他のソフトが同じ番号を使ってるみたい。\n古い版を閉じてから開き直してね。")
+        QMessageBox.critical(None, t("起動できない"), t("もう起動してるか、他のソフトが同じ番号を使ってるみたい。\n古い版を閉じてから開き直してね。"))
         return
     window = Main(store)
     window.show()

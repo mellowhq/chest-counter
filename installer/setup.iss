@@ -34,3 +34,11 @@ Name: "{autodesktop}\宝箱カウンター"; Filename: "{app}\ChestCounter.exe";
 
 [Run]
 Filename: "{app}\ChestCounter.exe"; Description: "{cm:LaunchProgram,宝箱カウンター}"; Flags: nowait postinstall
+
+[Code]
+// アンインストールで自動起動の登録も消す
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'ChestCounter');
+end;
