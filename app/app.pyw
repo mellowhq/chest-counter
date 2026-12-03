@@ -13,11 +13,12 @@ from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetricsF, QIcon, QPainter, QPainterPath, QPalette, QPen,
                            QTransform)
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
-                               QVBoxLayout, QWidget)
+                               QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider, QSpinBox,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 import core
 import i18n
+import sim
 import startup
 import updater
 from i18n import t
@@ -466,7 +467,8 @@ class Main(QWidget):
         self.pages = QStackedWidget()
         self.pages.setObjectName("view")
         self.tabs = QButtonGroup(self.content)
-        for index, text in enumerate(("カウンター", "設定")):
+        # 番号はページを作る順（抽選は後から足したので2）。並びは画面の左から
+        for index, text in ((0, "カウンター"), (2, "抽選"), (1, "設定")):
             tab = QPushButton(t(text), objectName="tab")
             tab.setCheckable(True)
             tab.setChecked(index == 0)
@@ -641,6 +643,62 @@ class Main(QWidget):
         self.update_button.setEnabled(not self.updating)
         col.addWidget(QLabel(t("非公式ツール。Epic Games とは関係ありません。"), objectName="sub"))
         col.addStretch()
+
+        col = page()
+        col.addWidget(QLabel(t("パイレーツショップの抽選"), objectName="head"))
+        intro = QLabel(t("宝箱を開けるペースと時間から、パイレーツショップアクセスが当たる確率を試算する。"), objectName="sub")
+        intro.setWordWrap(True)
+        col.addWidget(intro)
+        col.addSpacing(6)
+        col.addWidget(QLabel(t("この条件で1回以上当たる確率"), objectName="sub"))
+        self.odds = QLabel()
+        self.odds.setStyleSheet(f"font-family: '{FONTS['num']}'; font-size: 52px")
+        col.addWidget(self.odds)
+        self.odds_note = QLabel(objectName="sub")
+        self.odds_note.setWordWrap(True)
+        col.addWidget(self.odds_note)
+
+        section()
+        self.sim_inputs = {}
+        for key, label, top in (("pace", "1時間に開ける宝箱の数", 10000), ("minutes", "探索する時間（分）", 100000)):
+            box = QSpinBox()
+            box.setRange(1, top)
+            box.setValue(self.store.data[key])
+            box.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+            box.setAlignment(Qt.AlignmentFlag.AlignRight)
+            box.setFixedWidth(110)
+            box.setAccessibleName(t(label))
+            box.valueChanged.connect(lambda value, k=key: self.set_sim(k, value))
+            self.sim_inputs[key] = box
+            row(QLabel(t(label)), None, box)
+        group = QButtonGroup(self.content)
+        choices = []
+        for boost in sim.BOOSTS:
+            b = button("通常" if boost == 1 else t("{n}倍", n=f"{boost:g}"), lambda v=boost: self.set_sim("boost", v), "seg")
+            b.setCheckable(True)
+            b.setChecked(boost == self.store.data["boost"])
+            group.addButton(b)
+            choices.append(b)
+        row(QLabel(t("確率の倍率")), None, *choices)
+        hint = QLabel(t("倍率はトレジャー・アワー中のもの。回によって違うので、ゲーム内や公式の告知を確認。"), objectName="sub")
+        hint.setWordWrap(True)
+        col.addWidget(hint)
+
+        section("引いてみる")
+        row(button("当たるまで引く", self.draw_until, "dark"), button("この時間で試す", self.draw_once), None)
+        self.draw_result = QLabel(t("まだ引いていない。"))
+        self.draw_result.setWordWrap(True)
+        col.addWidget(self.draw_result)
+
+        section("当たる確率ごとの目安")
+        self.targets = QLabel()
+        self.targets.setTextFormat(Qt.TextFormat.RichText)
+        col.addWidget(self.targets)
+        source = QLabel(t("通常は宝箱1個につき13万7,500分の1（2026年11月公表）。毎回独立した抽選なので、この数を開ければ必ず当たるわけではない。"), objectName="sub")
+        source.setWordWrap(True)
+        col.addWidget(source)
+        col.addStretch()
+        self.show_odds()
         self.show_status()
         self.show_update()
 
@@ -676,6 +734,45 @@ class Main(QWidget):
         self.show_page(page)
         self.refresh()
         self.update()
+
+    # 抽選の試算
+    def set_sim(self, key, value):
+        self.store.data[key] = value
+        self.store.save()
+        self.draw_result.setText(t("まだ引いていない。"))
+        self.show_odds()
+
+    def time_text(self, chests):
+        hours, minutes = sim.duration(chests, self.store.data["pace"])
+        return t("{h}時間{m}分", h=f"{hours:,}", m=minutes)
+
+    def sim_chests(self):
+        """入力した時間で開けられる宝箱の数"""
+        return self.store.data["pace"] * self.store.data["minutes"] // 60
+
+    def show_odds(self):
+        boost, count, total = self.store.data["boost"], self.sim_chests(), self.store.shown()
+        self.odds.setText(t(sim.percent(sim.chance(count, boost))))
+        self.odds_note.setText(t("宝箱 {n}個。累計の{total}個を通常の確率で引いた場合は {p}。",
+                                 n=f"{count:,}", total=f"{total:,}", p=t(sim.percent(sim.chance(total)))))
+        rows = "".join(
+            f'<tr><td style="padding:4px 22px 4px 0;font-weight:bold">{int(target * 100)}%</td>'
+            f'<td align="right" style="padding:4px 22px 4px 0">{t("{n}個", n=f"{sim.needed(target, boost):,}")}</td>'
+            f'<td align="right" style="padding:4px 0;color:{C["sub"]}">{self.time_text(sim.needed(target, boost))}</td></tr>'
+            for target in (0.1, 0.5, 0.9))
+        self.targets.setText(f'<table cellspacing="0" cellpadding="0">{rows}</table>')
+
+    def draw_until(self):
+        chests = sim.draw(self.store.data["boost"])
+        self.draw_result.setText(t("{n}個目で当たり。探索時間は{time}。", n=f"{chests:,}", time=self.time_text(chests)))
+
+    def draw_once(self):
+        limit, chests = self.sim_chests(), sim.draw(self.store.data["boost"])
+        if chests <= limit:
+            text = t("当たり。{n}個目、{time}で出た。", n=f"{chests:,}", time=self.time_text(chests))
+        else:
+            text = t("はずれ。{n}個開けても出なかった。", n=f"{limit:,}")
+        self.draw_result.setText(text)
 
     def set_lock(self, on):
         self.store.data["locked"] = on
@@ -726,6 +823,7 @@ class Main(QWidget):
         self.detail.setText(t("自分 {a}　味方 {b}　今日（自分） {c}", a=self.store.value("self"), b=self.store.value("team"), c=self.store.today()))
         self.refresh_replays()
         self.refresh_history()
+        self.show_odds()
         self.overlay.refresh()
 
     def replay_names(self, state):

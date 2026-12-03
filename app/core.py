@@ -33,6 +33,7 @@ DEFAULTS = {
     "corner": None,   # 四隅に寄せたとき "tl" "tr" "bl" "br"。掴んで動かすと None
     "style": "plate",
     "goal": 0,        # 目標の数（0 は未設定）
+    "pace": 60, "minutes": 60, "boost": 1.0,  # 抽選の試算に入れた値
     "theme": "light",
     "lang": None,  # None ならWindowsの表示言語に合わせる
     "today": {"date": "", "opened": 0, "broken": 0},
