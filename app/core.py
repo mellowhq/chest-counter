@@ -27,6 +27,8 @@ DEFAULTS = {
     "files": None,    # リプレイの状態 {ファイル名: "done"=集計済み "old"=過去分 "queued"=取り込み待ち "skip"=読めない形式}
     "sessions": [],   # 加算済みの試合（二重に数えないため）
     "x": 40, "y": 40, "size": 32,
+    "locked": True,   # 小窓を固定して、クリックを下の画面に通す
+    "corner": None,   # 四隅に寄せたとき "tl" "tr" "bl" "br"。掴んで動かすと None
     "style": "plate",
     "theme": "light",
     "lang": None,  # None ならWindowsの表示言語に合わせる

@@ -220,7 +220,32 @@ class Overlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowTitle("宝箱カウンター 小窓")
         self.move(store.data["x"], store.data["y"])
+        self.apply_lock()
         self.refresh()
+        # 画面の構成が変わって外に出ていたら、左上に戻す
+        if not any(screen.geometry().intersects(self.frameGeometry()) for screen in QApplication.screens()):
+            self.move(40, 40)
+
+    def apply_lock(self):
+        """固定中は、マウスに一切反応せず、クリックが下のゲームに届く"""
+        locked, shown = self.store.data["locked"], self.isVisible()
+        self.offset = None
+        self.setWindowFlag(Qt.WindowType.WindowTransparentForInput, locked)
+        self.setCursor(Qt.CursorShape.ArrowCursor if locked else Qt.CursorShape.SizeAllCursor)
+        if shown:  # 設定を変えると一度隠れるので、出し直す
+            self.show()
+
+    def place(self):
+        """四隅に寄せる指定があれば、今いる画面のその位置へ。数字の桁が増えてもはみ出ない"""
+        corner = self.store.data["corner"]
+        if not corner:
+            return
+        area = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        margin = 20
+        x = area.left() + margin if corner[1] == "l" else area.left() + area.width() - self.width() - margin
+        y = area.top() + margin if corner[0] == "t" else area.top() + area.height() - self.height() - margin
+        self.move(x, y)
+        self.store.data.update(x=x, y=y)
 
     def refresh(self):
         s = self.store.data["size"] / 32
@@ -245,6 +270,7 @@ class Overlay(QWidget):
                           (number, num, "#ffffff", pad + lm.horizontalAdvance(word) + gap, base)]
         self.scale = s
         self.setFixedSize(int(width + 8 * s), int(height + 6 * s))
+        self.place()
         self.update()
 
     def paintEvent(self, _):
@@ -268,16 +294,22 @@ class Overlay(QWidget):
             p.fillPath(path, QColor(color))
 
     def mousePressEvent(self, e):
-        self.offset = e.globalPosition().toPoint() - self.pos()
+        if e.button() == Qt.MouseButton.LeftButton and not self.store.data["locked"]:
+            self.offset = e.globalPosition().toPoint() - self.pos()
+            self.moved = False
 
     def mouseMoveEvent(self, e):
         if self.offset is not None:
             self.move(e.globalPosition().toPoint() - self.offset)
+            self.moved = True
 
     def mouseReleaseEvent(self, _):
+        if self.offset is None:
+            return
         self.offset = None
-        self.store.data.update(x=self.x(), y=self.y())
-        self.store.save()
+        if self.moved:
+            self.store.data.update(x=self.x(), y=self.y(), corner=None)
+            self.store.save()
 
 
 class Main(QWidget):
@@ -431,6 +463,15 @@ class Main(QWidget):
         slider = QSlider(Qt.Orientation.Horizontal, minimum=18, maximum=72, value=self.store.data["size"])
         slider.valueChanged.connect(lambda v: self.setting("size", v))
         row(QLabel(t("大きさ")), slider)
+        lock = Toggle(t("位置を固定する"), self.store.data["locked"])
+        lock.toggled.connect(self.set_lock)
+        col.addWidget(lock)
+        note = QLabel(t("固定中はマウスに反応せず、クリックはゲームに届く。掴んで動かすときはオフ。"), objectName="sub")
+        note.setWordWrap(True)
+        col.addWidget(note)
+        corners = [button(text, lambda c=corner: self.set_corner(c))
+                   for corner, text in (("tl", "左上"), ("tr", "右上"), ("bl", "左下"), ("br", "右下"))]
+        row(QLabel(t("四隅に寄せる")), None, *corners)
 
         section("OBSのブラウザソースに貼るURL")
         url = QLineEdit(f"http://127.0.0.1:{core.PORT}/", readOnly=True)
@@ -501,6 +542,16 @@ class Main(QWidget):
         self.show_page(page)
         self.refresh()
         self.update()
+
+    def set_lock(self, on):
+        self.store.data["locked"] = on
+        self.store.save()
+        self.overlay.apply_lock()
+
+    def set_corner(self, corner):
+        self.store.data["corner"] = corner
+        self.overlay.place()
+        self.store.save()
 
     def set_startup(self, on):
         try:
