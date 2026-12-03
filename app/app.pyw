@@ -46,12 +46,8 @@ QFrame#rule {{ background: {line}; max-height: 1px; min-height: 1px; border: 0; 
 QPushButton {{ background: {surface}; border: 1px solid {border}; border-radius: 6px; padding: 8px 14px; }}
 QPushButton:hover {{ background: {hover}; }}
 QPushButton:disabled {{ color: {sub}; background: transparent; }}
-QPushButton#plus {{ background: {accent}; color: {on_accent}; border: 0; font-size: 18px; font-weight: bold; }}
-QPushButton#plus:hover {{ background: #f2c154; }}
-QPushButton#minus {{ font-size: 18px; }}
 QPushButton#tab {{ background: transparent; border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 8px 4px; color: {sub}; font-size: 14px; }}
 QPushButton#tab:checked {{ color: {ink}; border-bottom-color: {accent}; font-weight: bold; }}
-QPushButton#key {{ border-bottom: 3px solid {border}; }}
 QPushButton#seg:checked, QPushButton#dark {{ background: {ink}; color: {paper}; border-color: {ink}; }}
 QSlider::groove:horizontal {{ height: 4px; background: {groove}; border-radius: 2px; }}
 QSlider::handle:horizontal {{ width: 14px; margin: -6px 0; background: {ink}; border-radius: 7px; }}
@@ -291,12 +287,10 @@ class Main(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.status_message = ("試合が終わるのを待ってる", {})
         self.update_message = None
-        self.events, self.replay_events = queue.Queue(), queue.Queue()
+        self.replay_events = queue.Queue()
         self.update_events = queue.Queue()
         self.updating = False
-        self.hotkeys = core.Hotkeys(self.events)
         self.watcher = core.Watcher(store, core.DEMOS_DIR, self.replay_events)
-        self.capturing, self.key_buttons = None, {}
         self.overlay = Overlay(store)
         self.outer = QVBoxLayout(self)
         self.outer.setContentsMargins(1, 1, 1, 12)
@@ -305,7 +299,6 @@ class Main(QWidget):
         screen = QApplication.primaryScreen().availableGeometry()
         self.resize(520, min(660, screen.height() - 40))
         self.overlay.show()
-        self.apply_hotkeys()
         self.refresh()
         self.watcher.start()
         self.timer = QTimer(self, timeout=self.poll)
@@ -317,7 +310,6 @@ class Main(QWidget):
     def build(self):
         """画面の中身を作る。言語やテーマを変えたときは作り直す"""
         self.setWindowTitle(t("宝箱カウンター"))
-        self.key_buttons = {}
         self.content = QWidget(objectName="view")
         self.outer.addWidget(self.content)
         outer = QVBoxLayout(self.content)
@@ -397,12 +389,11 @@ class Main(QWidget):
         left.addWidget(self.detail)
         top.addLayout(left)
         top.addStretch()
-        for text, action, name, width in (("−1", "self_minus", "minus", 58), ("＋1", "self_plus", "plus", 84)):
-            b = button(text, lambda a=action: self.add(a), name)
-            b.setFixedSize(width, 48)
-            top.addWidget(b, alignment=Qt.AlignmentFlag.AlignBottom)
         col.addLayout(top)
         row(button("自分の数を直す", lambda: self.edit("self")), button("味方の数を直す", lambda: self.edit("team")), None)
+        hint = QLabel(t("導入前の分などは、ここで合計を入力。直した数に、次の試合の分が足される。"), objectName="sub")
+        hint.setWordWrap(True)
+        col.addWidget(hint)
 
         section("リプレイ自動集計")
         self.status = QLabel(objectName="sub")
@@ -426,14 +417,6 @@ class Main(QWidget):
             box = Toggle(t(text), self.store.data[key])
             box.toggled.connect(lambda on, k=key: self.setting(k, on))
             col.addWidget(box)
-
-        section("ショートカットキー")
-        for action, text in core.ACTIONS:
-            key = button("", lambda a=action: self.capture(a), "key")
-            key.setFixedWidth(150)
-            clear = button("解除", lambda a=action: self.set_key(a, None))
-            self.key_buttons[action] = key
-            row(QLabel(t(text)), None, key, clear)
 
         section("オーバーレイ")
         group = QButtonGroup(self.content)
@@ -497,11 +480,6 @@ class Main(QWidget):
         p.drawLine(1, 47, self.width() - 1, 47)
 
     def show_page(self, index):
-        if self.capturing:  # キー入力待ちのまま画面を移ったら取りやめる
-            self.releaseKeyboard()
-            self.capturing = None
-            self.apply_hotkeys()
-            self.refresh()
         self.pages.setCurrentIndex(index)
         self.tabs.button(index).setChecked(True)
 
@@ -558,9 +536,6 @@ class Main(QWidget):
     def refresh(self):
         self.total.setText(str(self.store.shown()))
         self.detail.setText(t("自分 {a}　味方 {b}　今日（自分） {c}", a=self.store.value("self"), b=self.store.value("team"), c=self.store.today()))
-        for action, b in self.key_buttons.items():
-            key = self.store.data["keys"].get(action)
-            b.setText(t("キーを押して…") if action == self.capturing else (key["name"] if key else t("未設定")))
         self.refresh_replays()
         self.overlay.refresh()
 
@@ -596,10 +571,6 @@ class Main(QWidget):
         else:
             QMessageBox.information(self, t("失敗の記録"), t("記録の場所：\n{path}", path=log))
 
-    def add(self, action):
-        self.store.add(action)
-        self.refresh()
-
     def setting(self, key, value):
         self.store.data[key] = value
         self.store.save()
@@ -630,49 +601,6 @@ class Main(QWidget):
             self.store.save()
             self.refresh()
             self.watcher.wake.set()
-
-    def capture(self, action):
-        self.capturing = action
-        self.hotkeys.stop()
-        self.setFocus()
-        self.grabKeyboard()
-        self.refresh()
-
-    def keyPressEvent(self, e):
-        if not self.capturing or e.key() in (Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_Meta):
-            return
-        if e.key() == Qt.Key.Key_Escape:
-            self.releaseKeyboard()
-            self.capturing = None
-            self.apply_hotkeys()
-            self.refresh()
-            return
-        mod, names = 0, []
-        for flag, bit, name in ((Qt.KeyboardModifier.ControlModifier, 2, "Ctrl"), (Qt.KeyboardModifier.AltModifier, 1, "Alt"),
-                                (Qt.KeyboardModifier.ShiftModifier, 4, "Shift")):
-            if e.modifiers() & flag:
-                mod |= bit
-                names.append(name)
-        names.append(core_key_name(e.key()))
-        self.set_key(self.capturing, {"vk": e.nativeVirtualKey(), "mod": mod, "name": "+".join(names)})
-
-    def set_key(self, action, key):
-        self.releaseKeyboard()
-        keys = self.store.data["keys"]
-        if key:
-            for other, old in keys.items():
-                if old and (old["vk"], old["mod"]) == (key["vk"], key["mod"]):
-                    keys[other] = None
-        keys[action] = key
-        self.capturing = None
-        self.store.save()
-        self.apply_hotkeys()
-        self.refresh()
-
-    def apply_hotkeys(self):
-        failed = self.hotkeys.start(self.store.data["keys"])
-        if failed:
-            QMessageBox.warning(self, t("キーを登録できなかった"), t("他のソフトが使用中かも：\n{keys}", keys="\n".join(failed)))
 
     def check_update(self, manual):
         if self.updating:
@@ -725,8 +653,6 @@ class Main(QWidget):
     def poll(self):
         if not self.update_events.empty():
             self.handle_update()
-        while not self.events.empty():
-            self.add(self.events.get())
         while not self.replay_events.empty():
             event = self.replay_events.get()
             if event[0] == "status":
@@ -744,8 +670,8 @@ class Main(QWidget):
                 self.set_status("読み取りに失敗した（下の記録を確認）")
                 self.refresh()
                 continue
-            _, name, result, replace_pending = event
-            if self.store.apply_match(name, result, replace_pending):
+            _, name, result, is_new = event
+            if self.store.apply_match(name, result, is_new):
                 self.set_status("added", a=result["selfOpened"], b=result["selfBroken"],
                                 c=result["teamOpened"], d=result["teamBroken"])
             else:
@@ -754,16 +680,10 @@ class Main(QWidget):
             self.refresh()
 
     def closeEvent(self, e):
-        self.hotkeys.stop()
         self.store.save()
         self.overlay.close()
         QApplication.quit()
         e.accept()
-
-
-def core_key_name(key):
-    from PySide6.QtGui import QKeySequence
-    return QKeySequence(key).toString()
 
 
 def main():

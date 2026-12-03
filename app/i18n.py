@@ -6,6 +6,7 @@ import sys
 LANG = "ja"
 
 EN = {
+    '導入前の分などは、ここで合計を入力。直した数に、次の試合の分が足される。': 'Enter a total here to include chests from before you installed. Later matches are added to it.',
     '宝箱カウンター': 'Chest Counter',
     '宝箱': 'Chests',
     '閉じる': 'Close',
@@ -40,14 +41,6 @@ EN = {
     '壊した宝箱も数える（リプレイ集計分）': 'Count destroyed chests (replays)',
     'オン': 'On',
     'オフ': 'Off',
-    'ショートカットキー': 'Shortcut keys',
-    '自分 +1': 'Me +1',
-    '自分 -1': 'Me -1',
-    '味方 +1': 'Team +1',
-    '味方 -1': 'Team -1',
-    '解除': 'Clear',
-    'キーを押して…': 'Press a key…',
-    '未設定': 'Not set',
     'オーバーレイ': 'Overlay',
     'プレート': 'Plate',
     '文字だけ': 'Text only',
@@ -69,8 +62,6 @@ EN = {
     '非公式ツール。Epic Games とは関係ありません。': 'Unofficial tool. Not affiliated with Epic Games.',
     '数を直す': 'Edit count',
     '正しい数を入力': 'Enter the correct number',
-    'キーを登録できなかった': 'Could not register keys',
-    '他のソフトが使用中かも：\n{keys}': 'Another app may be using:\n{keys}',
     '確認中…': 'Checking…',
     '今のバージョン {v}（最新だよ）': 'Current version {v} (up to date)',
     '確認できなかった。ネットの接続を見てから、もう一度押してね。': 'Could not check. Check your connection and try again.',
