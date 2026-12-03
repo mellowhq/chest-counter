@@ -29,13 +29,14 @@ jobs:
       - name: Build app
         run: |
           python -m pip install PySide6-Essentials==6.12.1 pyinstaller
-          python -m PyInstaller --noconfirm --windowed --name ChestCounter --paths app app/app.pyw
+          python -m PyInstaller --noconfirm --windowed --name ChestCounter --icon app/icon.ico --paths app app/app.pyw
       - name: Build replay reader
         run: dotnet publish helper-src/cli/cli.csproj -c Release -r win-x64 --self-contained -o dist/ChestCounter/helper
       - name: Copy fonts and licenses
         shell: pwsh
         run: |
           Copy-Item app/fonts dist/ChestCounter/fonts -Recurse
+          Copy-Item app/icon.ico dist/ChestCounter/icon.ico
           New-Item dist/ChestCounter/licenses -ItemType Directory
           Copy-Item helper-src/LICENSE-Fortnite-ChestCounter, helper-src/lib/LICENSE-FortniteReplayDecompressor, THIRD_PARTY.md dist/ChestCounter/licenses
       - name: Build installer

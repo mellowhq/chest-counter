@@ -8,9 +8,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QPainter, QPainterPath, QPen, QTransform
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QMessageBox, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QIcon, QPainter, QPainterPath, QPen, QTransform
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QInputDialog, QLabel,
+                               QLineEdit, QMessageBox, QPushButton, QScrollArea, QSlider, QStackedWidget,
+                               QVBoxLayout, QWidget)
 
 import core
 import updater
@@ -33,6 +34,8 @@ QPushButton:hover {{ background: #efede8; }}
 QPushButton#plus {{ background: {ACCENT}; border: 0; font-size: 18px; font-weight: bold; }}
 QPushButton#plus:hover {{ background: #f2c154; }}
 QPushButton#minus {{ font-size: 18px; }}
+QPushButton#tab {{ background: transparent; border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 8px 4px; color: #5f5b53; font-size: 14px; }}
+QPushButton#tab:checked {{ color: {INK}; border-bottom-color: {ACCENT}; font-weight: bold; }}
 QPushButton#key {{ border-bottom: 3px solid #c9c5bc; }}
 QPushButton#seg:checked, QPushButton#dark {{ background: {INK}; color: #fff; border-color: {INK}; }}
 QSlider::groove:horizontal {{ height: 4px; background: #d3cfc6; border-radius: 2px; }}
@@ -88,6 +91,49 @@ class Light(QPushButton):
                 p.drawLine(4, 7, 10, 7)
                 if self.mark == "+":
                     p.drawLine(7, 4, 7, 10)
+
+
+class Toggle(QPushButton):
+    """行のどこを押しても切り替わる、オン・オフのスイッチ"""
+
+    def __init__(self, text, on):
+        super().__init__()
+        self.text_label = text
+        self.setCheckable(True)
+        self.setChecked(on)
+        self.setFixedHeight(48)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setAccessibleName(text)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        on = self.isChecked()
+        focus = self.hasFocus()
+        p.setPen(QPen(QColor(INK if focus else "#c9c5bc"), 2 if focus else 1))
+        p.setBrush(QColor("#efede8" if self.underMouse() else "#ffffff"))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 6, 6)
+
+        f = QFont(self.font())
+        f.setPixelSize(14)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor(INK))
+        area = QRectF(self.rect()).adjusted(14, 0, -118, 0)
+        p.drawText(area, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text_label)
+
+        right = self.width() - 14
+        track = QRectF(right - 50, (self.height() - 26) / 2, 50, 26)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(ACCENT if on else "#8f8b83"))
+        p.drawRoundedRect(track, 13, 13)
+        p.setBrush(QColor(INK if on else "#ffffff"))
+        p.drawEllipse(QRectF(track.right() - 23 if on else track.left() + 3, track.top() + 3, 20, 20))
+
+        p.setPen(QColor(INK if on else "#5f5b53"))
+        state = QRectF(track.left() - 50, 0, 40, self.height())
+        p.drawText(state, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, "オン" if on else "オフ")
 
 
 class TitleBar(QWidget):
@@ -206,20 +252,21 @@ class Main(QWidget):
         self.setWindowTitle("宝箱カウンター")
         self.events, self.replay_events = queue.Queue(), queue.Queue()
         self.update_events = queue.Queue()
+        self.updating = False
         self.hotkeys = core.Hotkeys(self.events)
         self.watcher = core.Watcher(store, core.DEMOS_DIR, self.replay_events)
         self.capturing, self.key_buttons = None, {}
         self.overlay = Overlay(store)
         self.build()
         screen = QApplication.primaryScreen().availableGeometry()
-        self.resize(520, min(860, screen.height() - 40))
+        self.resize(520, min(660, screen.height() - 40))
         self.overlay.show()
         self.apply_hotkeys()
         self.refresh()
         self.watcher.start()
         self.timer = QTimer(self, timeout=self.poll)
         self.timer.start(50)
-        threading.Thread(target=self.look_for_update, daemon=True).start()
+        self.check_update(manual=False)
         self.top_timer = QTimer(self, timeout=self.overlay.raise_)
         self.top_timer.start(2000)
 
@@ -228,20 +275,44 @@ class Main(QWidget):
         outer.setContentsMargins(1, 1, 1, 12)
         outer.setSpacing(0)
         outer.addWidget(TitleBar(self))
-        scroll = QScrollArea(widgetResizable=True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.viewport().setObjectName("view")
-        body = QWidget(objectName="body")
-        holder = QHBoxLayout(body)
-        holder.setContentsMargins(0, 0, 0, 0)
-        column = QWidget(objectName="column")
-        column.setMaximumWidth(620)
-        holder.addWidget(column)
-        col = QVBoxLayout(column)
-        col.setContentsMargins(28, 8, 28, 8)
-        col.setSpacing(8)
-        scroll.setWidget(body)
-        outer.addWidget(scroll)
+        tabs = QHBoxLayout()
+        tabs.setContentsMargins(28, 6, 28, 0)
+        tabs.setSpacing(20)
+        self.pages = QStackedWidget()
+        self.pages.setObjectName("view")
+        self.tabs = QButtonGroup(self)
+        for index, text in enumerate(("カウンター", "設定")):
+            tab = QPushButton(text, objectName="tab")
+            tab.setCheckable(True)
+            tab.setChecked(index == 0)
+            tab.setCursor(Qt.CursorShape.PointingHandCursor)
+            tab.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            tab.clicked.connect(lambda _=False, i=index: self.show_page(i))
+            self.tabs.addButton(tab, index)
+            tabs.addWidget(tab)
+        tabs.addStretch()
+        outer.addLayout(tabs)
+        outer.addWidget(QFrame(objectName="rule"))
+        outer.addWidget(self.pages)
+
+        def page():
+            scroll = QScrollArea(widgetResizable=True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.viewport().setObjectName("view")
+            body = QWidget(objectName="body")
+            holder = QHBoxLayout(body)
+            holder.setContentsMargins(0, 0, 0, 0)
+            column = QWidget(objectName="column")
+            column.setMaximumWidth(620)
+            holder.addWidget(column)
+            layout = QVBoxLayout(column)
+            layout.setContentsMargins(28, 12, 28, 8)
+            layout.setSpacing(8)
+            scroll.setWidget(body)
+            self.pages.addWidget(scroll)
+            return layout
+
+        col = page()
 
         def row(*widgets):
             line = QHBoxLayout()
@@ -289,9 +360,12 @@ class Main(QWidget):
         self.status.setWordWrap(True)
         col.addWidget(self.status)
         row(button("残っている過去のリプレイも数える", self.import_old), None)
+        col.addStretch()
+
+        col = page()
+        col.addWidget(QLabel("数え方", objectName="head"))
         for key, text in (("include_team", "味方の分を累計に含める"), ("include_broken", "壊した宝箱も数える（リプレイ集計分）")):
-            box = QCheckBox(text)
-            box.setChecked(self.store.data[key])
+            box = Toggle(text, self.store.data[key])
             box.toggled.connect(lambda on, k=key: self.setting(k, on))
             col.addWidget(box)
 
@@ -320,7 +394,15 @@ class Main(QWidget):
         section("OBSのブラウザソースに貼るURL")
         url = QLineEdit(f"http://127.0.0.1:{core.PORT}/", readOnly=True)
         row(url, button("コピー", lambda: QApplication.clipboard().setText(url.text()), "dark"))
-        col.addWidget(QLabel(f"バージョン {VERSION}　非公式ツール。Epic Games とは関係ありません。", objectName="sub"))
+        section("アプリの更新")
+        self.update_status = QLabel(f"今のバージョン {VERSION}", objectName="sub")
+        self.update_status.setWordWrap(True)
+        self.update_button = button("更新を確認", lambda: self.check_update(manual=True))
+        update_row = QHBoxLayout()
+        update_row.addWidget(self.update_status, 1)
+        update_row.addWidget(self.update_button)
+        col.addLayout(update_row)
+        col.addWidget(QLabel("非公式ツール。Epic Games とは関係ありません。", objectName="sub"))
         col.addStretch()
 
     def paintEvent(self, _):
@@ -332,6 +414,15 @@ class Main(QWidget):
         p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
         p.setPen(QPen(QColor(LINE), 1))
         p.drawLine(1, 47, self.width() - 1, 47)
+
+    def show_page(self, index):
+        if self.capturing:  # キー入力待ちのまま画面を移ったら取りやめる
+            self.releaseKeyboard()
+            self.capturing = None
+            self.apply_hotkeys()
+            self.refresh()
+        self.pages.setCurrentIndex(index)
+        self.tabs.button(index).setChecked(True)
 
     def toggle_max(self):
         self.showNormal() if self.isMaximized() else self.showMaximized()
@@ -415,13 +506,30 @@ class Main(QWidget):
         if failed:
             QMessageBox.warning(self, "キーを登録できなかった", "他のソフトが使用中かも：\n" + "\n".join(failed))
 
-    def look_for_update(self):
+    def check_update(self, manual):
+        if self.updating:
+            return
+        self.updating = True
+        self.update_button.setEnabled(False)
+        if manual:
+            self.update_status.setText("確認中…")
+        threading.Thread(target=self.look_for_update, args=(manual,), daemon=True).start()
+
+    def look_for_update(self, manual):
         try:
             found = updater.check()
             if found:
                 self.update_events.put(("found", found))
+            else:
+                self.update_events.put(("none", f"今のバージョン {VERSION}（最新だよ）" if manual else None))
         except Exception:
-            pass  # ネットにつながらない時などは、何もせず使えるようにする
+            # ネットにつながらない時などは、起動時なら黙ってそのまま使えるようにする
+            self.update_events.put(("none", "確認できなかった。ネットの接続を見てから、もう一度押してね。" if manual else None))
+
+    def update_done(self, text=None):
+        self.updating = False
+        self.update_button.setEnabled(True)
+        self.update_status.setText(text or f"今のバージョン {VERSION}")
 
     def get_update(self, found):
         try:
@@ -433,12 +541,17 @@ class Main(QWidget):
         kind, value = self.update_events.get()
         if kind == "found":
             if QMessageBox.question(self, "更新", f"新しい版 {value[0]} があるよ。今すぐ更新する？") == QMessageBox.StandardButton.Yes:
-                self.status.setText("更新ファイルをダウンロード中…")
+                self.update_status.setText("更新ファイルをダウンロード中…")
                 threading.Thread(target=self.get_update, args=(value,), daemon=True).start()
+            else:
+                self.update_done(f"新しい版 {value[0]} があるよ（今のバージョン {VERSION}）")
         elif kind == "ready":
             subprocess.Popen([str(value), "/SILENT"])
             self.close()
+        elif kind == "none":
+            self.update_done(value)
         else:
+            self.update_done()
             QMessageBox.warning(self, "更新できなかった", value)
 
     def poll(self):
@@ -478,6 +591,7 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     app.setQuitOnLastWindowClosed(False)
+    app.setWindowIcon(QIcon(str(core.APP_DIR / "icon.ico")))
     load_fonts()
     store = core.Store(core.DATA_FILE)
     try:
