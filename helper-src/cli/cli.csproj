@@ -1,0 +1,2 @@
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><RootNamespace>ChestCounter</RootNamespace><AssemblyName>chestread</AssemblyName></PropertyGroup>
+<ItemGroup><EmbeddedResource Include="content.json" LogicalName="content.json" /></ItemGroup><ItemGroup><ProjectReference Include="../lib/FortniteReplayReader/FortniteReplayReader.csproj" /></ItemGroup></Project>

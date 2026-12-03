@@ -1,0 +1,50 @@
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "バージョン番号（例 0.1.0）"
+        required: true
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Check version
+        shell: pwsh
+        run: if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw "version must look like 0.1.0" }
+      - name: Write version
+        shell: pwsh
+        run: Set-Content app/version.py -Encoding utf8 -Value "VERSION = `"$env:VERSION`"", "REPO = `"$env:GITHUB_REPOSITORY`""
+      - name: Build app
+        run: |
+          python -m pip install PySide6-Essentials==6.12.1 pyinstaller
+          python -m PyInstaller --noconfirm --windowed --name ChestCounter --paths app app/app.pyw
+      - name: Build replay reader
+        run: dotnet publish helper-src/cli/cli.csproj -c Release -r win-x64 --self-contained -o dist/ChestCounter/helper
+      - name: Copy fonts and licenses
+        shell: pwsh
+        run: |
+          Copy-Item app/fonts dist/ChestCounter/fonts -Recurse
+          New-Item dist/ChestCounter/licenses -ItemType Directory
+          Copy-Item helper-src/LICENSE-Fortnite-ChestCounter, helper-src/lib/LICENSE-FortniteReplayDecompressor, THIRD_PARTY.md dist/ChestCounter/licenses
+      - name: Build installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:VERSION" installer\setup.iss
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$env:VERSION" out/ChestCounter-Setup.exe --title "v$env:VERSION" --notes "宝箱カウンター v$env:VERSION"
