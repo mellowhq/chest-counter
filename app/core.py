@@ -1,4 +1,5 @@
 """宝箱カウンターの中身：数の保存、リプレイ読み取り、ショートカットキー、OBS表示"""
+import copy
 import datetime
 import json
 import os
@@ -6,6 +7,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -34,7 +36,13 @@ DEFAULTS = {
     "theme": "light",
     "lang": None,  # None ならWindowsの表示言語に合わせる
     "today": {"date": "", "opened": 0, "broken": 0},
+    "matches": [],  # 試合ごとの記録（新しい順とは限らない）
 }
+HISTORY_LIMIT = 500
+# バックアップに入れて、読み込むときに戻す項目。小窓の位置のようにPCごとに違うものは入れない
+BACKUP_KEYS = ("self_total", "team_total", "self_broken", "team_broken", "include_team", "include_broken",
+               "files", "sessions", "today", "matches", "size", "style", "goal", "theme", "lang")
+MATCH_KEYS = ("self_opened", "self_broken", "team_opened", "team_broken")
 
 
 class Store:
@@ -98,12 +106,82 @@ class Store:
         self.data[who + "_total"] = number - broken
         self.save()
 
-    def apply_match(self, name, result, is_new):
+    def match_added(self, match):
+        """その試合で累計がいくつ増えるか（いまの「数え方」の設定で）"""
+        who = ("self", "team") if self.data["include_team"] else ("self",)
+        kinds = ("opened", "broken") if self.data["include_broken"] else ("opened",)
+        return sum(match[f"{w}_{k}"] for w in who for k in kinds)
+
+    def recent_matches(self, count):
+        return sorted(self.data["matches"], key=lambda m: m["at"], reverse=True)[:count]
+
+    def shown_with(self, data):
+        """data を読み込んだら累計がいくつになるか"""
+        other = copy.copy(self)
+        other.data = {**self.data, **data}
+        return other.shown()
+
+    def export_backup(self, path):
+        content = {"app": "ChestCounter", "backup": 1,
+                   "saved": datetime.datetime.now().isoformat(sep=" ", timespec="minutes"),
+                   "data": {key: self.data[key] for key in BACKUP_KEYS}}
+        Path(path).write_text(json.dumps(content, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def read_backup(self, path):
+        """バックアップを読んで、(保存した日時, 戻す内容) を返す。おかしなファイルは ValueError"""
+        try:
+            if Path(path).stat().st_size > 20_000_000:
+                raise ValueError("too large")
+            content = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+            if content["app"] != "ChestCounter" or content["backup"] != 1:
+                raise ValueError("not a backup")
+            data = {key: content["data"][key] for key in BACKUP_KEYS if key in content["data"]}
+            count = lambda v: type(v) is int and v >= 0
+            ok = all(count(data[k]) for k in ("self_total", "team_total", "self_broken", "team_broken"))
+            for key, value in data.items():
+                default = DEFAULTS[key]
+                if key in ("files", "lang"):
+                    ok &= value is None or isinstance(value, dict if key == "files" else str)
+                else:
+                    ok &= type(value) is type(default)
+            ok &= all(isinstance(s, str) for s in data.get("sessions", []))
+            ok &= all(v in ("done", "old", "queued", "skip") for v in (data.get("files") or {}).values())
+            ok &= all(isinstance(m["at"], str) and all(count(m[k]) for k in MATCH_KEYS) for m in data.get("matches", []))
+            today = data.get("today", DEFAULTS["today"])
+            ok &= isinstance(today["date"], str) and count(today["opened"]) and count(today["broken"])
+            ok &= data.get("style", "plate") in ("plate", "text", "split", "goal")
+            ok &= data.get("theme", "light") in ("light", "dark") and data.get("lang") in (None, "ja", "en")
+            ok &= 18 <= data.get("size", 32) <= 72 and data.get("goal", 0) >= 0
+            if not ok:
+                raise ValueError("broken backup")
+            return str(content.get("saved", "")), data
+        except (KeyError, TypeError, AttributeError, OSError, UnicodeError) as error:
+            raise ValueError(str(error)) from error
+
+    def restore(self, data, replays):
+        """バックアップの内容に置き換える。replays は今フォルダにある終わった試合のファイル名。
+        直前の状態は別のファイルに残す"""
+        self.export_backup(self.path.with_name("before-restore.json"))
+        current = self.data["files"] or {}
+        restored = json.loads(json.dumps({**{k: DEFAULTS[k] for k in BACKUP_KEYS}, **data}))
+        files = restored["files"] or {}
+        # バックアップが知らない試合は、勝手に足さずに「過去分」にする（ボタンで数えられる）
+        for name in set(current) | set(replays):
+            files.setdefault(name, "old")
+        restored["files"] = files
+        self.data.update(restored)
+        self.save()
+
+    def apply_match(self, name, result, is_new, when=None):
         """リプレイの結果を加算する。同じ試合は二度足さない"""
         self.data["files"][name] = "done"
         added = result["counts"] and result["session"] not in self.data["sessions"]
         if added:
             self.data["sessions"].append(result["session"])
+            at = datetime.datetime.fromtimestamp(when) if when else datetime.datetime.now()
+            match = {"at": at.isoformat(sep=" ", timespec="seconds"), "past": not is_new}
+            match.update({f"{w}_{k.lower()}": result[w + k] for w in ("self", "team") for k in ("Opened", "Broken")})
+            self.data["matches"] = (self.data["matches"] + [match])[-HISTORY_LIMIT:]
             if is_new:  # 過去分の取り込みは「今日」に入れない
                 today = self.today_data()
                 today["opened"] += result["selfOpened"]
@@ -115,14 +193,14 @@ class Store:
         return added
 
 
-def replay_finished(path):
-    """試合が終わって書き込みが完了したリプレイか（先頭の情報だけを見る）"""
+def replay_state(path):
+    """"finished"=書き込み完了、"live"=記録中の印がある、None=それ以外（先頭の情報だけを見る）"""
     try:
         with open(path, "rb") as f:
             head = f.read(65536)
         magic, version = struct.unpack_from("<II", head, 0)
         if magic != 0x1CA2E27F:
-            return False
+            return None
         pos = 8
         if version >= 7:
             pos += 4 + 20 * struct.unpack_from("<I", head, pos)[0]
@@ -133,9 +211,16 @@ def replay_finished(path):
         pos += 4 + 8 + 4  # 記録中か、日時、圧縮の有無
         encrypted, size = struct.unpack_from("<II", head, pos)
         key = head[pos + 8:pos + 8 + size]
-        return not live and (not encrypted or any(key))
+        if live:
+            return "live"
+        return "finished" if not encrypted or any(key) else None
     except (OSError, struct.error):
-        return False
+        return None
+
+
+def replay_finished(path):
+    """試合が終わって書き込みが完了したリプレイか"""
+    return replay_state(path) == "finished"
 
 
 def helper_command():
@@ -169,6 +254,9 @@ def read_replay(path):
     return json.loads(done.stdout.decode("utf-8-sig"))
 
 
+LIVE_TIMEOUT = 90  # 秒。記録中のリプレイは20秒ほどの区切りで書き足される
+
+
 class Watcher:
     """リプレイのフォルダを数秒ごとに見て、終わった試合を読み取る"""
 
@@ -176,11 +264,35 @@ class Watcher:
         self.store, self.folder, self.events = store, folder, events
         self.busy = set()
         self.failed = {}
+        self.writes = {}  # 記録中のリプレイ {ファイル名: (大きさ, 最後に増えた時刻)}
+        self.playing = False
         self.wake = threading.Event()
         if store.data["files"] is None and folder.is_dir():
             # 初回：すでにある分は勝手に足さない
             store.data["files"] = {p.name: "old" for p in folder.glob("*.replay") if replay_finished(p)}
             store.save()
+
+    def detect_match(self, paths, now=None):
+        """記録中の印があって、最近も書き足されているリプレイがあれば試合中"""
+        now = time.time() if now is None else now
+        writes = {}
+        for path in paths:
+            if self.store.data["files"].get(path.name) in ("done", "old", "skip") or replay_state(path) != "live":
+                continue
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            size, changed = self.writes.get(path.name, (info.st_size, info.st_mtime))
+            if info.st_size != size:
+                size, changed = info.st_size, now
+            writes[path.name] = (size, max(changed, info.st_mtime))
+        self.writes = writes
+        # ゲームが落ちると記録中の印が残るので、書き足しが止まったら試合中とみなさない
+        playing = any(now - changed < LIVE_TIMEOUT for _, changed in writes.values())
+        if playing != self.playing:
+            self.playing = playing
+            self.events.put(("playing", playing))
 
     def scan(self):
         if not self.folder.is_dir():
@@ -191,7 +303,9 @@ class Watcher:
         if not helper_command():
             self.events.put(("status", "読み取り部品がない（インストールし直してね）"))
             return
-        for path in sorted(self.folder.glob("*.replay")):
+        paths = sorted(self.folder.glob("*.replay"))
+        self.detect_match(paths)
+        for path in paths:
             known = self.store.data["files"].get(path.name)
             if known in ("done", "old", "skip") or path.name in self.busy or not replay_finished(path):
                 continue

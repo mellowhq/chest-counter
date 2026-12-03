@@ -1,4 +1,5 @@
 """宝箱カウンター：画面（PySide6）"""
+import datetime
 import os
 import queue
 import subprocess
@@ -11,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetricsF, QIcon, QPainter, QPainterPath, QPalette, QPen,
                            QTransform)
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QInputDialog, QLabel,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
                                QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
                                QVBoxLayout, QWidget)
 
@@ -342,6 +343,39 @@ class Overlay(QWidget):
             self.store.save()
 
 
+class PulseDot(QWidget):
+    """試合中の目印。緑の点から輪がふわっと広がる"""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(22, 22)
+        self.phase = 0.0
+        self.timer = QTimer(self, timeout=self.step)
+
+    def step(self):
+        self.phase = (self.phase + 0.022) % 1.0
+        self.update()
+
+    def showEvent(self, _):
+        self.timer.start(33)
+
+    def hideEvent(self, _):
+        self.timer.stop()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        center = QRectF(self.rect()).center()
+        ring = QColor("#28c840")
+        ring.setAlphaF(0.55 * (1 - self.phase))
+        p.setBrush(ring)
+        radius = 5 + 6 * self.phase
+        p.drawEllipse(center, radius, radius)
+        p.setBrush(QColor("#28c840"))
+        p.drawEllipse(center, 5, 5)
+
+
 class UpdateScreen(QWidget):
     """更新中に画面を覆う。下のボタンは押せない（題名の行は残すので、最小化と閉じるは使える）"""
 
@@ -394,6 +428,7 @@ class Main(QWidget):
         self.store = store
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.status_message = ("試合が終わるのを待ってる", {})
+        self.playing = False
         self.update_message = None
         self.replay_events = queue.Queue()
         self.update_events = queue.Queue()
@@ -507,7 +542,11 @@ class Main(QWidget):
         section("リプレイ自動集計")
         self.status = QLabel(objectName="sub")
         self.status.setWordWrap(True)
-        col.addWidget(self.status)
+        self.pulse = PulseDot()
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.pulse)
+        status_row.addWidget(self.status, 1)
+        col.addLayout(status_row)
         self.import_button = button("", self.import_old)
         row(self.import_button, None)
         note = QLabel(t("一度数えた試合は、もう一度足されないよ。"), objectName="sub")
@@ -518,6 +557,11 @@ class Main(QWidget):
         col.addWidget(self.failures)
         self.log_button = button("失敗の記録を開く", self.open_log)
         row(self.log_button, None)
+        section("試合ごとの記録")
+        self.history = QLabel()
+        self.history.setWordWrap(True)
+        self.history.setTextFormat(Qt.TextFormat.RichText)
+        col.addWidget(self.history)
         col.addStretch()
 
         col = page()
@@ -575,6 +619,16 @@ class Main(QWidget):
         col.addWidget(self.startup_toggle)
         if not startup.available():
             col.addWidget(QLabel(t("インストールした版でだけ使える。"), objectName="sub"))
+
+        section("記録のバックアップ")
+        about = QLabel(t("数と試合の記録、見た目の設定をファイルに保存する。PCを替えるときや、念のために。"), objectName="sub")
+        about.setWordWrap(True)
+        col.addWidget(about)
+        row(button("ファイルに保存", self.save_backup), button("ファイルから戻す", self.load_backup), None)
+        self.backup_status = QLabel(objectName="sub")
+        self.backup_status.setWordWrap(True)
+        self.backup_status.hide()
+        col.addWidget(self.backup_status)
 
         section("アプリの更新")
         self.update_status = QLabel(objectName="sub")
@@ -648,7 +702,10 @@ class Main(QWidget):
 
     def show_status(self):
         key, values = self.status_message
-        if key == "added":
+        self.pulse.setVisible(self.playing)
+        if self.playing:
+            self.status.setText(t("集計中（数は試合が終わると増える）"))
+        elif key == "added":
             self.status.setText(t("反映した：自分 開けた{a}・壊した{b}、味方 開けた{c}・壊した{d}", **values))
         else:
             self.status.setText(t(key, **values))
@@ -668,12 +725,68 @@ class Main(QWidget):
         self.total.setText(str(self.store.shown()))
         self.detail.setText(t("自分 {a}　味方 {b}　今日（自分） {c}", a=self.store.value("self"), b=self.store.value("team"), c=self.store.today()))
         self.refresh_replays()
+        self.refresh_history()
         self.overlay.refresh()
 
     def replay_names(self, state):
         """その状態のリプレイのうち、フォルダにまだ残っているもの"""
         files = self.store.data["files"] or {}
         return [name for name, now in list(files.items()) if now == state and (core.DEMOS_DIR / name).is_file()]
+
+    def refresh_history(self):
+        matches = self.store.recent_matches(30)
+        if not matches:
+            self.history.setText(f'<span style="color:{C["sub"]}">{t("次の試合から、ここに増えた数が残る。")}</span>')
+            return
+        rows = []
+        for m in matches:
+            at = m["at"][5:16].replace("-", "/")
+            detail = t("自分 開{a}・壊{b}　味方 開{c}・壊{d}", a=m["self_opened"], b=m["self_broken"],
+                       c=m["team_opened"], d=m["team_broken"])
+            if m.get("past"):
+                detail += t("（過去分）")
+            rows.append(f'<tr><td style="padding:5px 14px 5px 0;color:{C["sub"]}">{at}</td>'
+                        f'<td align="right" style="padding:3px 16px 3px 0;font-size:17px;font-weight:bold">+{self.store.match_added(m)}</td>'
+                        f'<td style="padding:5px 0;color:{C["sub"]}">{detail}</td></tr>')
+        self.history.setText(f'<table cellspacing="0" cellpadding="0">{"".join(rows)}</table>')
+
+    def save_backup(self):
+        name = t("宝箱カウンター-バックアップ") + f"-{datetime.date.today():%Y%m%d}.json"
+        path, _ = QFileDialog.getSaveFileName(self, t("ファイルに保存"), str(Path.home() / name), "JSON (*.json)")
+        if not path:
+            return
+        try:
+            self.store.export_backup(path)
+        except OSError as error:
+            QMessageBox.warning(self, t("保存できなかった"), str(error))
+            return
+        self.show_backup(t("保存した：{path}", path=path))
+
+    def load_backup(self):
+        path, _ = QFileDialog.getOpenFileName(self, t("ファイルから戻す"), str(Path.home()), "JSON (*.json)")
+        if not path:
+            return
+        try:
+            saved, data = self.store.read_backup(path)
+        except ValueError:
+            QMessageBox.warning(self, t("読み込めなかった"), t("宝箱カウンターのバックアップではないか、壊れている。"))
+            return
+        question = t("{saved} のバックアップに戻す？\n今の累計 {now} → {then}", saved=saved, now=self.store.shown(), then=self.store.shown_with(data))
+        if not ask(self, t("ファイルから戻す"), question):
+            return
+        replays = [p.name for p in core.DEMOS_DIR.glob("*.replay") if core.replay_finished(p)]
+        try:
+            self.store.restore(data, replays)
+        except OSError as error:
+            QMessageBox.warning(self, t("読み込めなかった"), str(error))
+            return
+        self.watcher.failed.clear()
+        self.rebuild()  # 言語やテーマも戻るので、画面を作り直す
+        self.show_backup(t("戻した。直前の状態は before-restore.json に残してある。"))
+
+    def show_backup(self, text):
+        self.backup_status.setText(text)
+        self.backup_status.show()
 
     def refresh_replays(self):
         queued = [n for n in self.replay_names("queued") if n not in self.watcher.failed]
@@ -846,6 +959,10 @@ class Main(QWidget):
             self.handle_update()
         while not self.replay_events.empty():
             event = self.replay_events.get()
+            if event[0] == "playing":
+                self.playing = event[1]
+                self.show_status()
+                continue
             if event[0] == "status":
                 self.set_status(event[1], **(event[2] if len(event) > 2 else {}))
                 self.refresh_replays()
@@ -862,7 +979,11 @@ class Main(QWidget):
                 self.refresh()
                 continue
             _, name, result, is_new = event
-            if self.store.apply_match(name, result, is_new):
+            try:
+                ended = (core.DEMOS_DIR / name).stat().st_mtime  # 書き終わった時刻＝試合が終わった時刻
+            except OSError:
+                ended = None
+            if self.store.apply_match(name, result, is_new, ended):
                 self.set_status("added", a=result["selfOpened"], b=result["selfBroken"],
                                 c=result["teamOpened"], d=result["teamBroken"])
             else:
