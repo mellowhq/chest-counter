@@ -36,9 +36,17 @@ def check():
         return pick_update(json.load(response), VERSION, REPO)
 
 
-def download(url, digest):
+def download(url, digest, progress=None):
+    """progress には 0〜100 の達成率を渡す（大きさが分からないときは呼ばない）"""
     with urllib.request.urlopen(url, timeout=60) as response:
-        data = response.read()
+        total = int(response.headers.get("Content-Length") or 0)
+        data, last = bytearray(), -1
+        while chunk := response.read(256 * 1024):
+            data += chunk
+            percent = min(100, len(data) * 100 // total) if total else -1
+            if progress and percent > last:
+                progress(percent)
+                last = percent
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("ダウンロードしたファイルが壊れているか、中身が一致しない")
     path = Path(tempfile.mkdtemp()) / ASSET

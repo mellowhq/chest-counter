@@ -12,7 +12,7 @@ from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetricsF, QIcon, QPainter, QPainterPath, QPalette, QPen,
                            QTransform)
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QMessageBox, QPushButton, QScrollArea, QSlider, QStackedWidget,
+                               QLineEdit, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 import core
@@ -53,6 +53,8 @@ QSlider::groove:horizontal {{ height: 4px; background: {groove}; border-radius: 
 QSlider::handle:horizontal {{ width: 14px; margin: -6px 0; background: {ink}; border-radius: 7px; }}
 QLineEdit, QSpinBox {{ background: {surface}; border: 1px solid {border}; border-radius: 6px; padding: 8px; }}
 QDialog, QMessageBox, QInputDialog {{ background: {paper}; }}
+QProgressBar {{ background: {groove}; border: 0; border-radius: 2px; }}
+QProgressBar::chunk {{ background: {accent}; border-radius: 2px; }}
 """.format(accent=ACCENT, on_accent=ON_ACCENT, **C)
 
 
@@ -340,6 +342,52 @@ class Overlay(QWidget):
             self.store.save()
 
 
+class UpdateScreen(QWidget):
+    """更新中に画面を覆う。下のボタンは押せない（題名の行は残すので、最小化と閉じるは使える）"""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.WaitCursor)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(48, 24, 48, 24)
+        column.setSpacing(12)
+        self.title = QLabel(objectName="head")
+        self.note = QLabel(objectName="sub")
+        self.note.setWordWrap(True)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(10)
+        column.addStretch()
+        column.addWidget(self.title)
+        column.addWidget(self.bar)
+        column.addWidget(self.note)
+        column.addStretch()
+        self.hide()
+
+    def downloading(self, version):
+        self.title.setText(t("{new} に更新中", new=version))
+        self.progress(None)
+
+    def progress(self, percent):
+        self.bar.setRange(0, 0 if percent is None else 100)  # 割合が分かるまでは、動き続ける表示
+        if percent is not None:
+            self.bar.setValue(percent)
+        self.note.setText(t("ダウンロード中… {p}%", p=percent) if percent is not None else t("ダウンロード中…"))
+
+    def installing(self):
+        self.bar.setRange(0, 0)
+        self.note.setText(t("インストーラーを起動するよ。いったん閉じて、終わると自動で開き直す。"))
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(C["paper"]))
+        radius = 0 if self.window().isMaximized() else 11
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0, -radius, 0, 0), radius, radius)
+
+
 class Main(QWidget):
     def __init__(self, store):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
@@ -356,6 +404,7 @@ class Main(QWidget):
         self.outer.setContentsMargins(1, 1, 1, 12)
         self.content = None
         self.build()
+        self.update_screen = UpdateScreen(self)
         screen = QApplication.primaryScreen().availableGeometry()
         self.resize(520, min(660, screen.height() - 40))
         self.overlay.show()
@@ -731,9 +780,43 @@ class Main(QWidget):
         self.update_button.setEnabled(True)
         self.set_update(key, **values)
 
+    def show_update_screen(self, version):
+        self.lock_page(True)
+        self.update_screen.downloading(version)
+        self.place_update_screen()
+        self.update_screen.show()
+        self.update_screen.raise_()
+        self.update_screen.setFocus()
+
+    def hide_update_screen(self):
+        self.update_screen.hide()
+        self.lock_page(False)
+
+    def lock_page(self, locked):
+        """覆っている間は、キーボードでも下のボタンを押せないようにする"""
+        for widget in (self.pages, *self.tabs.buttons()):
+            widget.setEnabled(not locked)
+
+    def place_update_screen(self):
+        self.update_screen.setGeometry(1, 48, self.width() - 2, self.height() - 49)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if hasattr(self, "update_screen"):
+            self.place_update_screen()
+
+    def run_installer(self, path):
+        try:
+            subprocess.Popen([str(path), "/SILENT"])
+        except OSError as error:
+            self.update_events.put(("failed", str(error)))
+            return
+        self.close()
+
     def get_update(self, found):
         try:
-            self.update_events.put(("ready", updater.download(found[1], found[2])))
+            report = lambda percent: self.update_events.put(("progress", percent))
+            self.update_events.put(("ready", updater.download(found[1], found[2], report)))
         except Exception as error:
             self.update_events.put(("failed", str(error)))
 
@@ -742,20 +825,24 @@ class Main(QWidget):
         if kind == "found":
             if ask(self, t("更新"), t("新しい版 {new} があるよ。今すぐ更新する？", new=value[0])):
                 self.set_update("更新ファイルをダウンロード中…")
+                self.show_update_screen(value[0])
                 threading.Thread(target=self.get_update, args=(value,), daemon=True).start()
             else:
                 self.update_done("新しい版 {new} があるよ（今のバージョン {v}）", new=value[0], v=VERSION)
+        elif kind == "progress":
+            self.update_screen.progress(value if value >= 0 else None)
         elif kind == "ready":
-            subprocess.Popen([str(value), "/SILENT"])
-            self.close()
+            self.update_screen.installing()
+            QTimer.singleShot(1500, lambda: self.run_installer(value))  # 説明を読める間をおく
         elif kind == "none":
             self.update_done(value, **({"v": VERSION} if value else {}))
         else:
+            self.hide_update_screen()
             self.update_done()
             QMessageBox.warning(self, t("更新できなかった"), value)
 
     def poll(self):
-        if not self.update_events.empty():
+        while not self.update_events.empty():
             self.handle_update()
         while not self.replay_events.empty():
             event = self.replay_events.get()
