@@ -29,6 +29,7 @@ DEFAULTS = {
     "files": None,    # リプレイの状態 {ファイル名: "done"=集計済み "old"=過去分 "queued"=取り込み待ち "skip"=読めない形式}
     "sessions": [],   # 加算済みの試合（二重に数えないため）
     "x": 40, "y": 40, "size": 32,
+    "overlay": True,  # 小窓を出すか。オフでも集計とOBS用の表示は動く
     "locked": True,   # 小窓を固定して、クリックを下の画面に通す
     "corner": None,   # 四隅に寄せたとき "tl" "tr" "bl" "br"。掴んで動かすと None
     "style": "plate",
@@ -38,6 +39,7 @@ DEFAULTS = {
     "lang": None,  # None ならWindowsの表示言語に合わせる
     "today": {"date": "", "opened": 0, "broken": 0},
     "matches": [],  # 試合ごとの記録（新しい順とは限らない）
+    "seen_version": None,  # 更新のお知らせを最後に見た版。None は記録がない古い版から
 }
 HISTORY_LIMIT = 500
 # バックアップに入れて、読み込むときに戻す項目。小窓の位置のようにPCごとに違うものは入れない
@@ -49,6 +51,7 @@ MATCH_KEYS = ("self_opened", "self_broken", "team_opened", "team_broken")
 class Store:
     def __init__(self, path):
         self.path = path
+        self.fresh = not path.exists()  # 初めて起動した（更新ではない）
         self.data = json.loads(json.dumps(DEFAULTS))
         if path.exists():
             try:

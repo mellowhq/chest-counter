@@ -138,6 +138,16 @@ EN = {
     'フォルダを読めない：{error}': 'Cannot read the folder: {error}',
     '起動できない': 'Cannot start',
     'もう起動してるか、他のソフトが同じ番号を使ってるみたい。\n古い版を閉じてから開き直してね。': 'The app may already be running, or another app is using the same port.\nClose the old one and try again.',
+    'お知らせ': "What's new",
+    '{v} に更新した': 'Updated to {v}',
+    '追加': 'Added',
+    '変更': 'Changed',
+    'OK': 'OK',
+    '小窓を表示する': 'Show the overlay',
+    'オフにすると、ゲーム画面の小窓を完全に隠す。集計とOBS用の表示はそのまま動く。': 'Turn off to hide the in-game overlay completely. Replay counting and the OBS display keep working.',
+    '小窓（オーバーレイ）を完全に隠せるようにした。設定の「オーバーレイ」にある「小窓を表示する」をオフにする。': 'You can now hide the overlay completely. Turn off "Show the overlay" under Overlay in Settings.',
+    '更新したあと、最初にこの画面で追加・変更した内容を知らせるようにした。': 'After an update, this screen now shows what was added and changed.',
+    '小窓を隠している間も、リプレイの集計とOBS用の表示はそのまま動く。': 'While the overlay is hidden, replay counting and the OBS display keep working.',
 }
 
 

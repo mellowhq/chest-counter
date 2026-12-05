@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QFrame, 
 
 import core
 import i18n
+import notes
 import sim
 import startup
 import updater
@@ -423,6 +424,60 @@ class UpdateScreen(QWidget):
         p.drawRoundedRect(QRectF(self.rect()).adjusted(0, -radius, 0, 0), radius, radius)
 
 
+class NewsScreen(QWidget):
+    """更新したあと最初に出す、追加・変更した内容のお知らせ。閉じるまで下の画面は押せない"""
+
+    def __init__(self, window, items, done):
+        super().__init__(window)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(widgetResizable=True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setObjectName("view")
+        body = QWidget(objectName="body")
+        column = QVBoxLayout(body)
+        column.setContentsMargins(36, 26, 36, 12)
+        column.setSpacing(6)
+        column.addWidget(QLabel(t("お知らせ"), objectName="sub"))
+        for number, (version, groups) in enumerate(items):
+            if number:
+                column.addSpacing(10)
+                column.addWidget(QFrame(objectName="rule"))
+            title = QLabel(t("{v} に更新した", v=version))
+            title.setStyleSheet("font-size: 20px; font-weight: bold")
+            column.addWidget(title)
+            for kind in ("追加", "変更"):
+                if not groups.get(kind):
+                    continue
+                column.addSpacing(8)
+                column.addWidget(QLabel(t(kind), objectName="head"))
+                for line in groups[kind]:
+                    item = QLabel(f"・{t(line)}")
+                    item.setWordWrap(True)
+                    column.addWidget(item)
+        column.addStretch()
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
+        bottom = QHBoxLayout()
+        bottom.setContentsMargins(36, 10, 36, 22)
+        bottom.addStretch()
+        ok = QPushButton(t("OK"), objectName="dark")
+        ok.setCursor(Qt.CursorShape.PointingHandCursor)
+        ok.setMinimumWidth(120)
+        ok.clicked.connect(done)
+        bottom.addWidget(ok)
+        outer.addLayout(bottom)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(C["paper"]))
+        radius = 0 if self.window().isMaximized() else 11
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0, -radius, 0, 0), radius, radius)
+
+
 class Main(QWidget):
     def __init__(self, store):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
@@ -443,13 +498,16 @@ class Main(QWidget):
         self.update_screen = UpdateScreen(self)
         screen = QApplication.primaryScreen().availableGeometry()
         self.resize(520, min(660, screen.height() - 40))
-        self.overlay.show()
+        if store.data["overlay"]:
+            self.overlay.show()
+        self.news = None
+        self.show_news()
         self.refresh()
         self.watcher.start()
         self.timer = QTimer(self, timeout=self.poll)
         self.timer.start(50)
         self.check_update(manual=False)
-        self.top_timer = QTimer(self, timeout=self.overlay.raise_)
+        self.top_timer = QTimer(self, timeout=lambda: self.overlay.isVisible() and self.overlay.raise_())
         self.top_timer.start(2000)
 
     def build(self):
@@ -574,6 +632,12 @@ class Main(QWidget):
             col.addWidget(box)
 
         section("オーバーレイ")
+        shown = Toggle(t("小窓を表示する"), self.store.data["overlay"])
+        shown.toggled.connect(self.set_overlay)
+        col.addWidget(shown)
+        note = QLabel(t("オフにすると、ゲーム画面の小窓を完全に隠す。集計とOBS用の表示はそのまま動く。"), objectName="sub")
+        note.setWordWrap(True)
+        col.addWidget(note)
         group = QButtonGroup(self.content)
         segments = []
         for style, text in (("plate", "プレート"), ("text", "文字だけ"), ("split", "内訳"), ("goal", "目標バー")):
@@ -773,6 +837,39 @@ class Main(QWidget):
         else:
             text = t("はずれ。{n}個開けても出なかった。", n=f"{limit:,}")
         self.draw_result.setText(text)
+
+    def set_overlay(self, on):
+        self.store.data["overlay"] = on
+        self.store.save()
+        self.overlay.setVisible(on)
+        if on:
+            self.overlay.refresh()
+
+    # 更新のお知らせ
+    def show_news(self):
+        seen = VERSION if self.store.fresh else self.store.data["seen_version"]
+        items = notes.since(seen, VERSION)
+        if not items:
+            self.mark_news_seen()
+            return
+        self.news = NewsScreen(self, items, self.close_news)
+        self.lock_page(True)
+        self.place_update_screen()
+        self.news.show()
+        self.news.raise_()
+        self.news.setFocus()
+
+    def close_news(self):
+        self.news.hide()
+        self.news.deleteLater()
+        self.news = None
+        self.lock_page(self.update_screen.isVisible())
+        self.mark_news_seen()
+
+    def mark_news_seen(self):
+        if self.store.data["seen_version"] != VERSION:
+            self.store.data["seen_version"] = VERSION
+            self.store.save()
 
     def set_lock(self, on):
         self.store.data["locked"] = on
@@ -1001,7 +1098,7 @@ class Main(QWidget):
 
     def hide_update_screen(self):
         self.update_screen.hide()
-        self.lock_page(False)
+        self.lock_page(self.news is not None)
 
     def lock_page(self, locked):
         """覆っている間は、キーボードでも下のボタンを押せないようにする"""
@@ -1010,6 +1107,8 @@ class Main(QWidget):
 
     def place_update_screen(self):
         self.update_screen.setGeometry(1, 48, self.width() - 2, self.height() - 49)
+        if getattr(self, "news", None):
+            self.news.setGeometry(self.update_screen.geometry())
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
